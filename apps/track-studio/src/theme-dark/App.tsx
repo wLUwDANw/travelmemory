@@ -77,6 +77,7 @@ import {
 } from '../core/editorHistory';
 import { CanvasEditor } from '../editor/CanvasEditor';
 import { ListEditor } from '../editor/ListEditor';
+import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
 import { demoPhotosForExport, journeyFileJson, signJourneyFile } from './exportJourney';
 import { DEMO_TRIPS } from './data/demoJourneys';
 import { createGridMap, type GridMapController } from '../map/gridMap';
@@ -765,6 +766,16 @@ function DarkApp(): JSX.Element {
     setDraftHistory((state) => (before ? commitFrom(state, next, before) : commit(state, next)));
   }, []);
 
+  /**
+   * 切视图尺度：**进撤销栈**。
+   *
+   * 它不是"纯显示偏好"—— 用户点了宏观，画布上看到的东西全变了，
+   * 这跟拖动一个站点一样是"我做了个动作"，撤得回去才符合直觉。
+   */
+  const handleScopeChoice = useCallback((next: ScopeChoice) => {
+    setDraftHistory((state) => commit(state, setScopeOverride(state.present, next)));
+  }, []);
+
   /** 拖动中：只改现状，不压历史（否则撤一次只退一个像素）。 */
   const previewDraft = useCallback((next: EditableJourney) => {
     setDraftHistory((state) => replace(state, next));
@@ -992,6 +1003,7 @@ function DarkApp(): JSX.Element {
     const skipped = unplacedPhotoIds(draftHistory.present).length;
     const goPlay = (): void => setMode('play');
     const goBack = (): void => setMode('setup');
+    const scopeChoice = draftHistory.present.viewScopeOverride ?? 'auto';
     if (editorView === 'canvas') {
       return (
         <CanvasEditor
@@ -1006,6 +1018,8 @@ function DarkApp(): JSX.Element {
           onPlay={goPlay}
           onBack={goBack}
           skippedCount={skipped}
+          scopeChoice={scopeChoice}
+          onScopeChoiceChange={handleScopeChoice}
         />
       );
     }
@@ -1017,6 +1031,8 @@ function DarkApp(): JSX.Element {
         onPlay={goPlay}
         onBack={goBack}
         skippedCount={skipped}
+        scopeChoice={scopeChoice}
+        onScopeChoiceChange={handleScopeChoice}
       />
     );
   }

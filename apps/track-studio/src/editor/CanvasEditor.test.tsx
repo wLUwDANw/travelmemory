@@ -8,7 +8,7 @@
 import { useState } from 'react';
 import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent } from '@testing-library/react';
 
 /** jsdom 没有 PointerEvent：用 MouseEvent 冒充（type 仍是 pointer*，React 照样分发）。
@@ -36,23 +36,36 @@ function photo(over: Partial<SystemPhoto> & { id: string; name: string }): Syste
   return { bytes: new ArrayBuffer(0), thumbnailDataUrl: 'data:image/jpeg;base64,AAA', ...over };
 }
 
+/** 阶段 21：默认夹具**显式**用微观视图 —— 西湖与灵隐寺相距约 5km，
+ *  自动判断会走宏观（合并成一个气泡），而这一组用例测的是"逐站钉子"的既有行为。 */
 function baseDraft(): EditableJourney {
-  return draftFromSystemPhotos([
+  const draft = draftFromSystemPhotos([
     photo({ id: 'p1', name: '西湖.jpg', takenAt: '2026-04-18T01:00:00.000Z', lat: 30.25, lng: 120.15 }),
     photo({ id: 'p2', name: '灵隐寺.jpg', takenAt: '2026-04-18T05:00:00.000Z', lat: 30.24, lng: 120.1 }),
   ]);
+  return { ...draft, viewScopeOverride: 'micro' };
 }
 
 let container: HTMLDivElement;
 let root: Root;
 let latest: EditableJourney;
 
-function Harness({ initial }: { initial: EditableJourney }) {
+function Harness({
+  initial,
+  scopeChoice,
+  onScopeChoiceChange,
+}: {
+  initial: EditableJourney;
+  scopeChoice?: 'auto' | 'macro' | 'micro';
+  onScopeChoiceChange?: (next: 'auto' | 'macro' | 'micro') => void;
+}) {
   const [history, setHistory] = useState<HistoryState<EditableJourney>>(() => createHistory(initial));
   latest = history.present;
   return (
     <CanvasEditor
       draft={history.present}
+      scopeChoice={scopeChoice}
+      onScopeChoiceChange={onScopeChoiceChange}
       onPreview={(next) => setHistory((state) => replace(state, next))}
       onCommit={(next, before) =>
         setHistory((state) => (before ? commitFrom(state, next, before) : commit(state, next)))
@@ -69,10 +82,25 @@ function Harness({ initial }: { initial: EditableJourney }) {
   );
 }
 
-async function render(draft = baseDraft()): Promise<void> {
+async function render(
+  draft = baseDraft(),
+  extra: {
+    scopeChoice?: 'auto' | 'macro' | 'micro';
+    onScopeChoiceChange?: (next: 'auto' | 'macro' | 'micro') => void;
+  } = {},
+): Promise<void> {
   await act(async () => {
-    root.render(<Harness initial={draft} />);
+    root.render(<Harness initial={draft} {...extra} />);
   });
+}
+
+/** 三站相距约 3km：宏观下会被自动合并成一个气泡。 */
+function macroDraft(): EditableJourney {
+  return draftFromSystemPhotos([
+    photo({ id: 'm1', name: '西湖.jpg', takenAt: '2026-04-18T01:00:00.000Z', lat: 30.25, lng: 120.15 }),
+    photo({ id: 'm2', name: '灵隐寺.jpg', takenAt: '2026-04-18T05:00:00.000Z', lat: 30.27, lng: 120.15 }),
+    photo({ id: 'm3', name: '九溪.jpg', takenAt: '2026-04-18T09:00:00.000Z', lat: 30.29, lng: 120.15 }),
+  ]);
 }
 
 beforeEach(() => {
@@ -177,5 +205,71 @@ describe('CanvasEditor', () => {
       fireEvent.change(select, { target: { value: 'flight' } });
     });
     expect(latest.stops[0].transportToNext).toBe('flight');
+  });
+});
+
+describe('CanvasEditor —— 双尺度视图（阶段 21）', () => {
+  it('宏观：相近站点合成一个气泡，单站钉子不重复渲染', async () => {
+    await render(macroDraft());
+    expect(container.querySelectorAll('[data-testid="scope-bubble"]')).toHaveLength(1);
+    // 三站都进了气泡，画布上不该再有独立钉子
+    expect(container.querySelectorAll('.stop-marker:not(.scope-bubble)')).toHaveLength(0);
+    // 气泡上写清"几站几照片"，这是它唯一的可读信息
+    expect(container.textContent).toContain('3 站 / 3 张');
+  });
+
+  it('微观：同样的草稿逐站显示，钉子数与站点数一致', async () => {
+    await render({ ...macroDraft(), viewScopeOverride: 'micro' });
+    expect(container.querySelectorAll('[data-testid="scope-bubble"]')).toHaveLength(0);
+    expect(container.querySelectorAll('.stop-marker')).toHaveLength(3);
+  });
+
+  it('点气泡选中，再点「拆开这一组」：草稿里出现 scopeHint=micro，且不再合并', async () => {
+    await render(macroDraft());
+    const bubble = container.querySelector<HTMLElement>('[data-testid="scope-bubble"]')!;
+
+    await act(async () => {
+      fireEvent(bubble, pointer('pointerdown', 640, 400));
+      fireEvent(bubble, pointer('pointerup', 640, 400));
+    });
+    expect(container.textContent).toContain('拆开这一组');
+
+    const split = container.querySelector<HTMLElement>('[data-action="split-cluster"]')!;
+    await act(async () => {
+      fireEvent.click(split);
+    });
+
+    // 拆开后每站都被标成"任何视图下单独显示"，所以自动合并不会把它们合回去
+    expect(latest.stops.every((stop) => stop.scopeHint === 'micro')).toBe(true);
+    expect(container.querySelectorAll('[data-testid="scope-bubble"]')).toHaveLength(0);
+    expect(container.querySelectorAll('.stop-marker')).toHaveLength(3);
+  });
+
+  it('尺度按钮：传了回调才显示，点击把选择交给父组件', async () => {
+    const onScopeChoiceChange = vi.fn();
+    await render(macroDraft(), { scopeChoice: 'auto', onScopeChoiceChange });
+
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-scope-choice]'),
+    );
+    expect(buttons.map((b) => b.dataset.scopeChoice)).toEqual(['auto', 'macro', 'micro']);
+    expect(buttons[0].getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      fireEvent.click(buttons[2]);
+    });
+    expect(onScopeChoiceChange).toHaveBeenCalledWith('micro');
+    // 组件不改草稿：选择由父组件 commit
+    expect(latest.viewScopeOverride).toBeUndefined();
+  });
+
+  it('没传回调时不存在尺度按钮（不摆点了没反应的控件）', async () => {
+    await render(macroDraft());
+    expect(container.querySelector('[data-scope-choice]')).toBeNull();
+  });
+
+  it('顶部 hint 用 reason 说明当前尺度', async () => {
+    await render(macroDraft());
+    expect(container.textContent).toContain('按宏观视图合并相近站点');
   });
 });

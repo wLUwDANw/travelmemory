@@ -52,6 +52,15 @@ const NO_DATE = '9999-12-31';
 /** 本应用不采集标题，与 `App.tsx` 的默认值保持一致。 */
 export const DEFAULT_JOURNEY_TITLE = '我的旅程';
 
+/**
+ * 视图尺度（阶段 21）。
+ *
+ * 放在 `editorModel` 而不是 `viewScope`：`EditableStop.scopeHint` 与
+ * `EditableJourney.viewScopeOverride` 都要用它，而 `viewScope.ts` 又要 import 本文件 ——
+ * 定义在那边就是类型环。`viewScope.ts` 会把它 re-export，导入路径对调用方仍然只有一个。
+ */
+export type ViewScope = 'macro' | 'micro';
+
 export interface EditablePhoto {
   id: string;
   name: string;
@@ -79,11 +88,35 @@ export interface EditableStop {
   manualLng?: number;
   /** 从这一站到下一站怎么走。站内多张照片不会各写一遍（见 `draftToTrailPhotos`）。 */
   transportToNext: TransportMode;
+  /**
+   * 用户**手动**归组的标记（阶段 21）。同值且 ≥2 个成员的站点组成一个手动组。
+   *
+   * 自动合并**从不写它** —— 气泡是派生视图，只有用户点"合并/拆开"才写回草稿。
+   * 可选：旧草稿、旧 journey 包、旧桥载荷都没有这个字段，缺了就当"没归组"。
+   */
+  clusterId?: string;
+  /**
+   * 单个站点的视图例外（可选）。
+   *
+   * - `'micro'`：**任何视图下都单独显示**。`splitCluster` 会写它 ——
+   *   否则下一帧宏观视图的自动合并会立刻把刚拆开的站点又合回去，用户会以为按钮没生效。
+   * - `'macro'`：用户把它放进了某个组（与 `clusterId` 同时写），仅作记录。
+   *
+   * 只影响"怎么画"，不影响播放与导出。
+   */
+  scopeHint?: ViewScope;
 }
 
 export interface EditableJourney {
   title: string;
   stops: EditableStop[];
+  /**
+   * 用户选择的视图尺度（阶段 21）；`undefined` = 自动判断。
+   *
+   * 它**不改站点本身**，只决定画布按"一站一钉"还是"相近合并成气泡"来画。
+   * 与 `clusterId` 的区别：这个是"整体怎么看"，那个是"这几个站算一组"。
+   */
+  viewScopeOverride?: ViewScope;
 }
 
 /** 导出给播放器的结果：能上轨迹的照片 + 被跳过的照片 id。 */

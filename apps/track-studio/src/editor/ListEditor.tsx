@@ -16,7 +16,7 @@
  *    真正过滤发生在 `draftToTrailPhotos`，这里只把后果说清楚（"播放时跳过"）。
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { TRANSPORT_MODES, TRANSPORT_STYLE } from '@travelmemory/trail';
 
@@ -30,6 +30,7 @@ import {
   type EditableJourney,
   type EditableStop,
 } from '../core/editorModel';
+import { clusterStops, type ScopeChoice } from '../core/viewScope';
 import './editor.css';
 
 export interface ListEditorProps {
@@ -42,6 +43,9 @@ export interface ListEditorProps {
   onAddPhotos?: () => void;
   /** 顶部一行状态说明（"正在接收主应用的照片…"这类）。 */
   notice?: string;
+  /** 视图尺度（阶段 21）。不传 `onScopeChoiceChange` 就不显示切换按钮。 */
+  scopeChoice?: ScopeChoice;
+  onScopeChoiceChange?: (next: ScopeChoice) => void;
   /**
    * 有照片缺坐标时的批量补点入口。
    *
@@ -119,6 +123,8 @@ export function ListEditor({
   onAddPhotos,
   notice,
   onFixLocations,
+  scopeChoice = 'auto',
+  onScopeChoiceChange,
   onPlay,
   onBack,
   skippedCount,
@@ -129,6 +135,24 @@ export function ListEditor({
 
   const photosTotal = draft.stops.reduce((sum, stop) => sum + stop.photos.length, 0);
   const unplacedStops = draft.stops.filter((stop) => !stopIsPlaced(stop)).length;
+
+  /**
+   * 宏观视图下每行要标"并入哪一组"。
+   *
+   * **只读、不隐藏、不减行**：文字版的职责是让编辑真相完整可见（改名、排序、删除都在这里），
+   * 气泡是画布的事。把这些站藏起来会让"我明明有三站，列表只有两行"变成新的困惑。
+   */
+  const clusterByStop = useMemo(() => {
+    const view = clusterStops(draft);
+    const map = new Map<string, { name: string; count: number }>();
+    for (const cluster of view.clusters) {
+      const name = cluster.members[0]?.name ?? '站点组';
+      for (const member of cluster.members) {
+        map.set(member.id, { name, count: cluster.members.length });
+      }
+    }
+    return map;
+  }, [draft]);
 
   const handleDrop = (date: string, toIndexInDay: number): void => {
     const id = draggingId.current;
@@ -149,6 +173,28 @@ export function ListEditor({
           {draft.title} · {draft.stops.length} 站 / {photosTotal} 张
         </div>
         <div className="editor-actions">
+          {onScopeChoiceChange && (
+            <div className="scope-switch" role="group" aria-label="视图尺度">
+              {(
+                [
+                  ['auto', '自动'],
+                  ['macro', '宏观'],
+                  ['micro', '微观'],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`btn btn-ghost${scopeChoice === value ? ' is-active' : ''}`}
+                  data-scope-choice={value}
+                  aria-pressed={scopeChoice === value}
+                  onClick={() => onScopeChoiceChange(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           {onOpenCanvas && (
             <button
               type="button"
@@ -223,6 +269,12 @@ export function ListEditor({
                       <span>{stop.photos.length} 张</span>
                       {!placed && <span className="editor-unplaced">未定位</span>}
                       {stop.manualLat !== undefined && <span className="editor-manual">已手动定位</span>}
+                      {clusterByStop.has(stop.id) && (
+                        <span className="editor-cluster">
+                          并入：{clusterByStop.get(stop.id)!.name}（
+                          {clusterByStop.get(stop.id)!.count} 站）
+                        </span>
+                      )}
                     </div>
                   </div>
 

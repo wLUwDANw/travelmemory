@@ -72,10 +72,18 @@ async def _column_dim(session) -> int:
 
 
 async def test_extensions_installed(db_ready):
+    """只有 `vector` / `pg_trgm` 是必需的。
+
+    `postgis` 从阶段 21 起是可选扩展：项目没有任何一条 SQL 用它，
+    而 CI 的 `pgvector/pgvector:pg16` 镜像里没有它 —— 要求它等于让迁移在
+    最后一步炸掉。这里只断言必需的两个，PostGIS 有就顺带记录。
+    """
     async with SessionFactory() as session:
         rows = (await session.execute(text("SELECT extname FROM pg_extension"))).scalars().all()
         installed = set(rows)
-        assert {"postgis", "vector", "pg_trgm"} <= installed, "三个扩展必须都可用"
+        assert {"vector", "pg_trgm"} <= installed, "vector / pg_trgm 必须都可用"
+        # 可用性记录，不是硬性条件
+        print(f"[extensions] postgis={'有' if 'postgis' in installed else '无（可选）'}")
 
 
 async def test_upsert_is_idempotent_and_searchable(db_ready):

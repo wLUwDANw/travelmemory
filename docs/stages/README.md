@@ -50,6 +50,7 @@ NOT RUN / 未实测（真高德底图、真机 MediaRecorder、真实 EXIF 点�
 | [stage18-dual-mode-editor-and-image-export.md](./stage18-dual-mode-editor-and-image-export.md) | 阶段 18：轨迹演示双模式编辑 + 导览图导出 | 未验证 | 当前 1075 全绿（track-studio 177→251）；导回缩略图、带缩略图 PNG、真实 WebM 已补；触摸拖动仍待人工 |
 | [stage19-polish-and-truth.md](./stage19-polish-and-truth.md) | 阶段 19：收口与真相（验证区 / 计数 / 导回时间） | 未验证 | 1075 / 651 全绿；P19-1~3 已验证、P19-4 判断不改；CI 首跑待组长推送 |
 | [stage20-embed-unification.md](./stage20-embed-unification.md) | 阶段 20：嵌入版与独立版收口（同一套编辑器 / 返回规范 / 站点照片钉） | 未验证 | 1095 / 651 全绿；CDP 两套截图见 evidence；真实照片全链路与触摸拖动仍待人工 |
+| [stage21-dual-scale-view.md](./stage21-dual-scale-view.md) | 阶段 21：双尺度视图 / 气泡合并 | 未验证 | 双尺度视图 / 气泡合并；本机 1125 / 651 全绿；真机触摸与真实主应用照片链路待人工 |
 
 ## 每份文档固定包含
 

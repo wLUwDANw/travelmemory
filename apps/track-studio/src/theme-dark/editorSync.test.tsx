@@ -33,10 +33,13 @@ function photo(over: Partial<SystemPhoto> & { id: string; name: string }): Syste
 }
 
 function baseDraft(): EditableJourney {
-  return draftFromSystemPhotos([
+  const draft = draftFromSystemPhotos([
     photo({ id: 'p1', name: '西湖.jpg', takenAt: '2026-04-18T01:00:00.000Z', lat: 30.25, lng: 120.15 }),
     photo({ id: 'p2', name: '灵隐寺.jpg', takenAt: '2026-04-18T05:00:00.000Z', lat: 30.24, lng: 120.1 }),
   ]);
+  // 这两站相距约 5km，自动判断会走宏观（合并成气泡）；本文件测的是"两版共用一份草稿"，
+  // 不是双尺度，所以显式固定成微观，保持逐站渲染。
+  return { ...draft, viewScopeOverride: 'micro' as const };
 }
 
 function pointer(type: 'pointerdown' | 'pointermove' | 'pointerup', x: number, y: number): MouseEvent {

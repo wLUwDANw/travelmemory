@@ -9,7 +9,7 @@
 import { useState } from 'react';
 import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent } from '@testing-library/react';
 import type { SystemPhoto } from '@travelmemory/photo-source';
 
@@ -40,13 +40,23 @@ let container: HTMLDivElement;
 let root: Root;
 let latest: EditableJourney;
 
-function Harness({ initial }: { initial: EditableJourney }) {
+function Harness({
+  initial,
+  scopeChoice,
+  onScopeChoiceChange,
+}: {
+  initial: EditableJourney;
+  scopeChoice?: 'auto' | 'macro' | 'micro';
+  onScopeChoiceChange?: (next: 'auto' | 'macro' | 'micro') => void;
+}) {
   const [draft, setDraft] = useState(initial);
   latest = draft;
   return (
     <ListEditor
       draft={draft}
       onChange={setDraft}
+      scopeChoice={scopeChoice}
+      onScopeChoiceChange={onScopeChoiceChange}
       onOpenCanvas={() => undefined}
       onPlay={() => undefined}
       onBack={() => undefined}
@@ -55,9 +65,15 @@ function Harness({ initial }: { initial: EditableJourney }) {
   );
 }
 
-async function render(draft = baseDraft()): Promise<void> {
+async function render(
+  draft = baseDraft(),
+  extra: {
+    scopeChoice?: 'auto' | 'macro' | 'micro';
+    onScopeChoiceChange?: (next: 'auto' | 'macro' | 'micro') => void;
+  } = {},
+): Promise<void> {
   await act(async () => {
-    root.render(<Harness initial={draft} />);
+    root.render(<Harness initial={draft} {...extra} />);
   });
 }
 
@@ -168,5 +184,40 @@ describe('ListEditor —— 编辑即模型', () => {
       expect(control.tabIndex).toBeGreaterThanOrEqual(0);
       expect(control.hasAttribute('disabled')).toBe(control.matches(':disabled'));
     }
+  });
+});
+
+describe('ListEditor —— 双尺度（阶段 21）', () => {
+  it('宏观下每行标"并入：X（N 站）"，但站点行一个都不少', async () => {
+    await render();
+    // 三站跨城（杭州 → 乌镇）→ 自动判宏观，其中两站在 20km 内会被合组
+    expect(container.querySelectorAll('.editor-row').length).toBe(latest.stops.length);
+    expect(container.textContent).toContain('并入：');
+    expect(container.textContent).toContain('站）');
+  });
+
+  it('微观下没有合并标签', async () => {
+    await render({ ...baseDraft(), viewScopeOverride: 'micro' });
+    expect(container.textContent).not.toContain('并入：');
+  });
+
+  it('尺度按钮：传了回调才显示，点击把选择交给父组件', async () => {
+    const onScopeChoiceChange = vi.fn();
+    await render(baseDraft(), { scopeChoice: 'auto', onScopeChoiceChange });
+
+    const buttons = Array.from(container.querySelectorAll<HTMLElement>('[data-scope-choice]'));
+    expect(buttons.map((b) => b.dataset.scopeChoice)).toEqual(['auto', 'macro', 'micro']);
+
+    await act(async () => {
+      fireEvent.click(buttons[1]);
+    });
+    expect(onScopeChoiceChange).toHaveBeenCalledWith('macro');
+    // 组件不改草稿
+    expect(latest.viewScopeOverride).toBeUndefined();
+  });
+
+  it('没传回调时不存在尺度按钮', async () => {
+    await render();
+    expect(container.querySelector('[data-scope-choice]')).toBeNull();
   });
 });

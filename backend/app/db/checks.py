@@ -4,7 +4,9 @@
 因为脏向量的后果非常隐蔽：检索看起来还能返回东西，但质量已经崩了。
 
 三件事必须查：
-  1. 三个扩展都在
+  1. 两个**必需**扩展都在（`vector` / `pg_trgm`）；`postgis` 只记录不判失败 ——
+     本项目没有任何一条 SQL 用到 PostGIS 几何类型（坐标是 WGS84 双列 + Python haversine），
+     把它当硬性依赖只会让没有它的镜像（CI 用的 pgvector 镜像）起不来
   2. document.embedding 的实际维度 == EMBEDDING_DIM
   3. 库内占多数的 embedding_model == 当前配置（换模型没 reindex 时立刻暴露）
 """
@@ -16,17 +18,31 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 
-REQUIRED_EXTENSIONS = ("postgis", "vector", "pg_trgm")
+# 缺了这两个，向量检索与模糊匹配直接不可用 —— 必须报错。
+REQUIRED_EXTENSIONS = ("vector", "pg_trgm")
+# 有更好（本地全功能镜像），没有也不影响任何一条查询 —— 只在日志里留一条记录。
+OPTIONAL_EXTENSIONS = ("postgis",)
 
 
 async def check_extensions(session: AsyncSession) -> list[str]:
-    """检查必备扩展。返回问题描述列表，空列表表示通过。"""
+    """检查必备扩展。返回问题描述列表，空列表表示通过。
+
+    可选扩展（`postgis`）**不进返回值**：它不是问题，只是能力差异。
+    需要知道有没有的调用方用 `installed_optional_extensions()`。
+    """
     rows = (await session.execute(text("SELECT extname FROM pg_extension"))).scalars().all()
     installed = set(rows)
     missing = [name for name in REQUIRED_EXTENSIONS if name not in installed]
     if missing:
         return [f"缺少扩展 {missing}，请执行 make migrate（首次迁移会创建扩展）"]
     return []
+
+
+async def installed_optional_extensions(session: AsyncSession) -> list[str]:
+    """已装上的可选扩展（当前只有 `postgis`）。仅供日志与诊断，不参与健康判定。"""
+    rows = (await session.execute(text("SELECT extname FROM pg_extension"))).scalars().all()
+    installed = set(rows)
+    return [name for name in OPTIONAL_EXTENSIONS if name in installed]
 
 
 async def check_embedding_dim(session: AsyncSession, settings: Settings) -> list[str]:

@@ -4,7 +4,8 @@
 Photo / Trip / Place / MemoryItem 等属于阶段 1 及以后，**此处不建**，
 避免阶段之间互相污染（PROJECT.md §二、[7]）。
 
-三类扩展：postgis（后续几何计算）/ vector（检索）/ pg_trgm（阶段 2 中文全文）。
+扩展：vector（检索）/ pg_trgm（阶段 2 中文全文）是必需；postgis 可选
+（镜像里有时才建，本项目的坐标查询不依赖它 —— 见 `upgrade()` 里的说明）。
 """
 
 from __future__ import annotations
@@ -12,9 +13,10 @@ from __future__ import annotations
 import os
 
 import sqlalchemy as sa
-from alembic import op
 from pgvector.sqlalchemy import Vector
 from sqlalchemy.dialects import postgresql
+
+from alembic import op
 
 revision: str = "0001"
 down_revision: str | None = None
@@ -29,10 +31,30 @@ JSONB = postgresql.JSONB
 
 
 def upgrade() -> None:
-    # ---- 1. 扩展（W0-1 出口条件：两个扩展创建成功）----
-    op.execute("CREATE EXTENSION IF NOT EXISTS postgis")
+    # ---- 1. 扩展 ----
+    #
+    # `vector` 与 `pg_trgm` 是**必需**的：照片向量检索与模糊匹配都直接依赖它们，
+    # 缺了就不是"降级"，而是功能不可用 —— 所以照旧无条件建，失败即迁移失败。
+    #
+    # `postgis` 改成**可选**：本项目的坐标是 WGS84 的两个 double 列 + Python 侧
+    # haversine，从来没有一条 SQL 用到 PostGIS 的几何类型。而 CI 用的
+    # `pgvector/pgvector:pg16` 镜像里根本没有这个扩展，无条件 CREATE 会让
+    # Migrate 在最后一步炸掉 —— 一次用不上的依赖卡住了整条流水线。
+    # 镜像里有时就建（本地全功能镜像仍然拿到它），没有就跳过。
     op.execute("CREATE EXTENSION IF NOT EXISTS vector")
     op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+    op.execute(
+        """
+        DO $$
+        BEGIN
+          IF EXISTS (
+            SELECT 1 FROM pg_available_extensions WHERE name = 'postgis'
+          ) THEN
+            CREATE EXTENSION IF NOT EXISTS postgis;
+          END IF;
+        END $$;
+        """
+    )
 
     # ---- 2. 用户（外键锚点，单用户部署）----
     op.create_table(

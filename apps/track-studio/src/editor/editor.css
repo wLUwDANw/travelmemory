@@ -449,3 +449,84 @@
   font-weight: 600;
   line-height: 1;
 }
+
+/* ── 双尺度视图（阶段 21） ───────────────────────────────────── */
+
+/*
+ * 尺度切换：三段一组，当前项用强调色描边。
+ * 只改"怎么画"，所以视觉上要像"视角开关"而不是"提交按钮" —— 用 ghost 底 + 选中描边。
+ */
+.scope-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--ed-line);
+  border-radius: 999px;
+}
+
+.scope-switch .btn {
+  padding: 3px 10px;
+  font-size: 11px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+}
+
+.scope-switch .btn.is-active {
+  color: var(--ed-accent);
+  border-color: var(--ed-accent);
+  background: var(--ed-accent-soft);
+}
+
+/* 气泡：同一套定位，比普通钉子大一号（1.25 倍） */
+.scope-bubble {
+  padding: 3px 12px 3px 3px;
+  border-width: 1.5px;
+}
+
+.scope-bubble .stop-thumb,
+.scope-bubble .stop-thumb img {
+  width: 38px;
+  height: 38px;
+}
+
+.scope-bubble .stop-index {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+
+.scope-bubble .stop-thumb-index {
+  min-width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+
+.scope-bubble-meta {
+  display: block;
+  margin-top: 1px;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  color: var(--ed-muted);
+}
+
+/* Tab 可达：焦点必须看得见（键盘用户靠它判断自己在哪个气泡上） */
+.scope-bubble:focus-visible,
+.stop-marker:focus-visible {
+  outline: 2px solid var(--ed-accent);
+  outline-offset: 2px;
+}
+
+/* 文字版行内的"并入：X（N 站）" */
+.editor-cluster {
+  color: var(--ed-accent);
+}
+
+.canvas-inspector-members {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ed-muted);
+  font-size: 11px;
+}

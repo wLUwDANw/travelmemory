@@ -65,6 +65,7 @@ import {
 } from '../core/editorHistory';
 import { CanvasEditor } from '../editor/CanvasEditor';
 import { ListEditor } from '../editor/ListEditor';
+import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
 import { LocationEditor } from './pages/LocationEditor';
 import { DonePanel } from './ui/DonePanel';
 import { EmbedGuidance } from './ui/EmbedGuidance';
@@ -127,6 +128,11 @@ function ThemeLightApp(): JSX.Element {
   /** 拖动中：只改现状，不压历史（否则拖一次要撤几百下）。 */
   const previewDraft = useCallback((next: EditableJourney) => {
     setHistory((state) => replace(state, next));
+  }, []);
+
+  /** 切视图尺度：进撤销栈（理由同深色版）。 */
+  const handleScopeChoice = useCallback((next: ScopeChoice) => {
+    setHistory((state) => commit(state, setScopeOverride(state.present, next)));
   }, []);
 
   const handleUndo = useCallback(() => setHistory(undo), []);
@@ -389,6 +395,8 @@ function ThemeLightApp(): JSX.Element {
     onAddPhotos: () => void handleAddPhotos(),
     notice,
     onFixLocations: handleOpenLocationEditor,
+    scopeChoice: draft.viewScopeOverride ?? ('auto' as const),
+    onScopeChoiceChange: handleScopeChoice,
   };
 
   if (editorView === 'list') {

@@ -1,0 +1,34 @@
+{
+  "stage": 21,
+  "generatedAt": "2026-12-01T16:19:04.706Z",
+  "source": "CDP + headless Edge, dark standalone entry, injected draft (3 stops)",
+  "draft": {
+    "stops": 3,
+    "viewScopeOverride": null
+  },
+  "macro": {
+    "bubbles": 1,
+    "singles": 1,
+    "hint": "跨度 75.1 km，按宏观视图合并相近站点。在画布上点一下放一个新站；拖动站点改位置；点站点可改交通方式。",
+    "bubbleLabels": [
+      "站点组 西湖 等 2 站，2 张照片"
+    ],
+    "activeScope": "自动"
+  },
+  "micro": {
+    "bubbles": 0,
+    "singles": 3,
+    "hint": "用户选择微观视图。在画布上点一下放一个新站；拖动站点改位置；点站点可改交通方式。",
+    "bubbleLabels": [],
+    "activeScope": "微观"
+  },
+  "afterSplit": {
+    "bubbles": 0,
+    "singles": 3,
+    "hint": "跨度 75.1 km，按宏观视图合并相近站点。在画布上点一下放一个新站；拖动站点改位置；点站点可改交通方式。",
+    "bubbleLabels": [],
+    "activeScope": "自动"
+  },
+  "note": "macro 是自动判定的结果（跨度约 66km > 2km，西湖与灵隐寺相距约 5km < 20km 合并）；micro 是点了「微观」之后；afterSplit 是点了气泡里的「拆开这一组」之后。",
+  "pass": true
+}

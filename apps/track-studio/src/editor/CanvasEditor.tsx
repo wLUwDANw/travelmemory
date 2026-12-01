@@ -17,9 +17,14 @@
  * 拖动中走 `onPreview`（只改现状），松手走 `onCommit`（压一次历史）。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { TRANSPORT_MODES, TRANSPORT_STYLE, analyticProjection } from '@travelmemory/trail';
+import {
+  TRANSPORT_MODES,
+  TRANSPORT_STYLE,
+  analyticProjection,
+  type TransportMode,
+} from '@travelmemory/trail';
 
 import {
   addStopAt,
@@ -33,6 +38,14 @@ import {
 } from '../core/editorModel';
 import { screenToWgs84, stopToScreen, viewForStops } from './canvasGeometry';
 import { createGridMap, type GridMapController } from '../map/gridMap';
+import {
+  clusterStops,
+  markAsSingle,
+  splitCluster,
+  visibleItems,
+  type ScopeChoice,
+  type ScopeCluster,
+} from '../core/viewScope';
 import './editor.css';
 import type { Projection } from '@travelmemory/trail';
 
@@ -62,6 +75,14 @@ export interface CanvasEditorProps {
   /** 顶部一行状态说明（"正在接收主应用的照片…"这类）。 */
   notice?: string;
   /**
+   * 视图尺度（阶段 21）。`undefined` = 自动；不传 `onScopeChoiceChange` 就不显示切换按钮。
+   *
+   * 组件**不持有**这个状态：它是草稿上的字段（`viewScopeOverride`），
+   * 改它要进撤销栈，所以只能由父组件 commit。
+   */
+  scopeChoice?: ScopeChoice;
+  onScopeChoiceChange?: (next: ScopeChoice) => void;
+  /**
    * 有照片缺坐标时的批量补点入口。
    *
    * 不传就不显示 —— 深色独立版靠画布拖动定位，没有这个页面；
@@ -89,6 +110,8 @@ export function CanvasEditor({
   onAddPhotos,
   notice,
   onFixLocations,
+  scopeChoice = 'auto',
+  onScopeChoiceChange,
 }: CanvasEditorProps): JSX.Element {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<GridMapController | null>(null);
@@ -113,6 +136,13 @@ export function CanvasEditor({
   });
   const [size, setSize] = useState(FALLBACK_SIZE);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /**
+   * 选中的气泡（手动组或自动组的 id）。
+   *
+   * 与 `selectedId` 互斥：点气泡清站点选中，点站点清气泡选中 ——
+   * 否则 inspector 会同时出现"某一站"和"某一组"两套控件。
+   */
+  const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
   /**
    * 是否已经按"有站点"的包围盒调过视野。
    *
@@ -240,8 +270,49 @@ export function CanvasEditor({
     fittedRef.current = true;
   }, [draft, size]);
 
+  /* ── 双尺度派生视图（阶段 21） ─────────────────────────────── */
+
+  /**
+   * 画布上真正要画的东西。
+   *
+   * `clusterStops` 是**纯派生**：它只决定"怎么画"，不写回草稿 ——
+   * 播放与导出仍然按 `draft.stops` 逐站走（见 `viewScope.ts` 文件头）。
+   */
+  const scopeView = useMemo(() => clusterStops(draft), [draft]);
+  const items = useMemo(() => visibleItems(scopeView, draft), [scopeView, draft]);
+  /** 站点在草稿里的下标：钉子上的序号必须与文字版、导出顺序一致。 */
+  const indexOfStop = useMemo(() => {
+    const map = new Map<string, number>();
+    draft.stops.forEach((stop, index) => map.set(stop.id, index));
+    return map;
+  }, [draft.stops]);
+
   const selected = draft.stops.find((stop) => stop.id === selectedId) ?? null;
+  const selectedCluster =
+    scopeView.clusters.find((cluster) => cluster.id === selectedClusterId) ?? null;
   const placed = draft.stops.filter((stop) => stopCoordinate(stop) !== null);
+
+  /** 一个可见项的锚点：气泡用中心，单站用站点坐标。 */
+  const anchorOf = (item: (typeof items)[number]): { lat: number; lng: number } | null => {
+    if (item.kind === 'cluster') return item.cluster.center;
+    return stopCoordinate(item.stop);
+  };
+  /** 一个可见项的"离场交通方式"：气泡取最后一个成员的，单站取自己的。 */
+  const transportOf = (item: (typeof items)[number]): TransportMode => {
+    if (item.kind === 'cluster') {
+      const last = item.cluster.members[item.cluster.members.length - 1];
+      return last ? last.transportToNext : 'drive';
+    }
+    return item.stop.transportToNext;
+  };
+  /** 气泡封面：成员里第一张有缩略图的照片。 */
+  const coverOfCluster = (cluster: ScopeCluster): string | null => {
+    for (const member of cluster.members) {
+      const hit = member.photos.find((photo) => photo.thumbnailDataUrl);
+      if (hit) return hit.thumbnailDataUrl;
+    }
+    return null;
+  };
 
   return (
     <div className="canvas-editor">
@@ -251,6 +322,7 @@ export function CanvasEditor({
         </button>
         <div className="editor-title">
           {draft.title} · {draft.stops.length} 站 / {placed.length} 个有位置
+          {scopeView.clusters.length > 0 && ` · ${scopeView.clusters.length} 个气泡`}
         </div>
         <div className="editor-actions">
           <button type="button" className="btn btn-ghost" onClick={onUndo} disabled={!canUndo}>
@@ -259,6 +331,29 @@ export function CanvasEditor({
           <button type="button" className="btn btn-ghost" onClick={onRedo} disabled={!canRedo}>
             重做
           </button>
+          {/* 尺度切换：只有父组件能改（要进撤销栈），没传回调就不摆假控件 */}
+          {onScopeChoiceChange && (
+            <div className="scope-switch" role="group" aria-label="视图尺度">
+              {(
+                [
+                  ['auto', '自动'],
+                  ['macro', '宏观'],
+                  ['micro', '微观'],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`btn btn-ghost${scopeChoice === value ? ' is-active' : ''}`}
+                  data-scope-choice={value}
+                  aria-pressed={scopeChoice === value}
+                  onClick={() => onScopeChoiceChange(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           <button type="button" className="btn" onClick={onOpenList} data-view-switch="list">
             文字版
           </button>
@@ -285,7 +380,8 @@ export function CanvasEditor({
 
       {notice ? <p className="editor-hint">{notice}</p> : null}
       <p className="editor-hint">
-        在画布上点一下放一个新站；拖动站点改位置；点站点可改交通方式或删除。
+        {/* 尺度说明用 `reason`（人话 + 距离），不写"当前：macro"这种机器词 */}
+        {scopeView.reason}。在画布上点一下放一个新站；拖动站点改位置；点站点可改交通方式。
         {skippedCount > 0 && ` 还有 ${skippedCount} 张照片没有坐标，播放时会跳过。`}
       </p>
 
@@ -298,18 +394,19 @@ export function CanvasEditor({
         />
 
         <svg className="canvas-lines" width={size.width} height={size.height} aria-hidden="true">
-          {placed.map((stop, index) => {
-            const next = placed[index + 1];
+          {items.map((item, index) => {
+            const next = items[index + 1];
             if (!next) return null;
-            const a = stopCoordinate(stop);
-            const b = stopCoordinate(next);
+            const a = anchorOf(item);
+            const b = anchorOf(next);
             if (!a || !b) return null;
             const from = stopToScreen(a.lng, a.lat, proj);
             const to = stopToScreen(b.lng, b.lat, proj);
-            const style = TRANSPORT_STYLE[stop.transportToNext];
+            const style = TRANSPORT_STYLE[transportOf(item)];
+            const key = item.kind === 'cluster' ? item.cluster.id : item.stop.id;
             return (
               <line
-                key={`${stop.id}-line`}
+                key={`${key}-line`}
                 x1={from.x}
                 y1={from.y}
                 x2={to.x}
@@ -323,7 +420,50 @@ export function CanvasEditor({
           })}
         </svg>
 
-        {draft.stops.map((stop, index) => {
+        {items.map((item) => {
+          if (item.kind === 'cluster') {
+            const cluster = item.cluster;
+            const screen = stopToScreen(cluster.center.lng, cluster.center.lat, proj);
+            const active = cluster.id === selectedClusterId;
+            const cover = coverOfCluster(cluster);
+            const first = cluster.members[0];
+            return (
+              <button
+                key={cluster.id}
+                type="button"
+                data-testid="scope-bubble"
+                data-cluster-id={cluster.id}
+                className={`stop-marker scope-bubble${active ? ' stop-marker--active' : ''}`}
+                style={{ left: screen.x, top: screen.y }}
+                aria-label={`站点组 ${first?.name ?? ''} 等 ${cluster.members.length} 站，${cluster.photoCount} 张照片`}
+                aria-pressed={active}
+                onPointerDown={(event) => {
+                  // 气泡**不可拖**：合并组的成员还没有共同的新坐标，
+                  // 拖动只能靠"先拆开、再拖单站"（气泡拖走会让组内站点说谎）。
+                  event.stopPropagation();
+                  setSelectedId(null);
+                  setSelectedClusterId(cluster.id);
+                }}
+              >
+                {cover ? (
+                  <span className="stop-thumb">
+                    <img src={cover} alt="" />
+                    <span className="stop-thumb-index">{cluster.members.length}</span>
+                  </span>
+                ) : (
+                  <span className="stop-index">{cluster.members.length}</span>
+                )}
+                <span className="stop-name">
+                  {first?.name ?? '站点组'}
+                  <span className="scope-bubble-meta">
+                    {cluster.members.length} 站 / {cluster.photoCount} 张
+                  </span>
+                </span>
+              </button>
+            );
+          }
+
+          const stop = item.stop;
           const point = stopCoordinate(stop);
           if (!point) return null;
           const screen = stopToScreen(point.lng, point.lat, proj);
@@ -348,6 +488,7 @@ export function CanvasEditor({
                 }
                 dragRef.current = { id: stop.id, moved: false };
                 dragStartRef.current = draftRef.current;
+                setSelectedClusterId(null);
                 setSelectedId(stop.id);
               }}
               onPointerMove={(event) => {
@@ -363,10 +504,10 @@ export function CanvasEditor({
               {cover ? (
                 <span className="stop-thumb">
                   <img src={cover} alt="" />
-                  <span className="stop-thumb-index">{index + 1}</span>
+                  <span className="stop-thumb-index">{(indexOfStop.get(stop.id) ?? 0) + 1}</span>
                 </span>
               ) : (
-                <span className="stop-index">{index + 1}</span>
+                <span className="stop-index">{(indexOfStop.get(stop.id) ?? 0) + 1}</span>
               )}
               <span className="stop-name">{stop.name}</span>
             </button>
@@ -387,6 +528,38 @@ export function CanvasEditor({
           </div>
         )}
       </div>
+
+      {selectedCluster && (
+        <div className="canvas-inspector">
+          <strong>站点组</strong>
+          <span>
+            {selectedCluster.members.length} 站 / {selectedCluster.photoCount} 张照片
+          </span>
+          <span className="canvas-inspector-members">
+            {selectedCluster.members.map((member) => member.name).join(' · ')}
+          </span>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            data-action="split-cluster"
+            onClick={() => {
+              // 手动组有 clusterId 可清；自动组没有，只能给成员打"强制单站"标记。
+              // 两条路都必须留下 `scopeHint: 'micro'`，否则下一帧又会被自动合并回去。
+              onCommit(
+                selectedCluster.source === 'manual'
+                  ? splitCluster(draft, selectedCluster.id)
+                  : markAsSingle(
+                      draft,
+                      selectedCluster.members.map((member) => member.id),
+                    ),
+              );
+              setSelectedClusterId(null);
+            }}
+          >
+            拆开这一组
+          </button>
+        </div>
+      )}
 
       {selected && (
         <div className="canvas-inspector">
