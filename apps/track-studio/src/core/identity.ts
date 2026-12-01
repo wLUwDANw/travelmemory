@@ -180,7 +180,7 @@ function normalizePrivHex(value: string): string {
  * @returns 校验通过返回 `true`；不合格返回 `false` 并**保持原状态不变**（绝不抛错 ——
  *          嵌入模式里抛错会白屏，而用户完全不知道发生了什么）
  *
- * 只认 `{ privHex: string, pubkey?: string }`。公钥一律由种子**现算**：
+ * 只认 `{ ed25519Priv: string, ed25519Pub?: string }`（桥契约的键名）。公钥一律由种子**现算**：
  * 种子才是真源，主应用给的 `pubkey` 只做一致性提示（不一致时 `console.warn`，仍以派生值为准）。
  *
  * ⚠️ **本函数不碰 IndexedDB**。注入身份只活在模块内存里，页面关闭即消失。
@@ -188,7 +188,7 @@ function normalizePrivHex(value: string): string {
 export function setInjectedIdentity(input: unknown): boolean {
   if (!input || typeof input !== 'object') return false;
   const record = input as Record<string, unknown>;
-  const rawPriv = record.privHex;
+  const rawPriv = record.ed25519Priv;
   if (typeof rawPriv !== 'string') return false;
   const privHex = normalizePrivHex(rawPriv);
   if (!PRIV_HEX_RE.test(privHex)) return false;
@@ -203,7 +203,7 @@ export function setInjectedIdentity(input: unknown): boolean {
     return false;
   }
 
-  const providedPub = record.pubkey;
+  const providedPub = record.ed25519Pub;
   if (typeof providedPub === 'string' && providedPub.trim().length > 0) {
     const bare = providedPub.trim().startsWith(PUBKEY_PREFIX)
       ? providedPub.trim().slice(PUBKEY_PREFIX.length)

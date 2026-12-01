@@ -46,7 +46,7 @@ afterEach(() => {
 describe('注入身份（§10.2）', () => {
   it('合法 privHex → true、source=injected、getIdentity 返回注入身份', () => {
     expect(identitySource()).toBe('local'); // 注入前
-    expect(setInjectedIdentity({ privHex: INJECTED_SEED })).toBe(true);
+    expect(setInjectedIdentity({ ed25519Priv: INJECTED_SEED })).toBe(true);
 
     expect(identitySource()).toBe('injected');
     const identity = getIdentity();
@@ -60,24 +60,24 @@ describe('注入身份（§10.2）', () => {
   });
 
   it('带 ed25519: 前缀 / 大写 hex 也接受', () => {
-    expect(setInjectedIdentity({ privHex: `ed25519:${INJECTED_SEED.toUpperCase()}` })).toBe(true);
+    expect(setInjectedIdentity({ ed25519Priv: `ed25519:${INJECTED_SEED.toUpperCase()}` })).toBe(true);
     expect(getIdentity()?.privHex).toBe(INJECTED_SEED);
   });
 
   it('非法 privHex → false，且 identitySource 不变成 injected、不抛错', () => {
-    expect(setInjectedIdentity({ privHex: 'xx' })).toBe(false);
+    expect(setInjectedIdentity({ ed25519Priv: 'xx' })).toBe(false);
     expect(identitySource()).not.toBe('injected');
     expect(getIdentity()).toBeNull();
 
     // 各种脏输入都不许抛
-    for (const bad of [null, undefined, 'seed', 42, {}, { privHex: 123 }, { privHex: '' }]) {
+    for (const bad of [null, undefined, 'seed', 42, {}, { ed25519Priv: 123 }, { ed25519Priv: '' }]) {
       expect(setInjectedIdentity(bad as unknown)).toBe(false);
     }
     expect(identitySource()).not.toBe('injected');
   });
 
   it('clearInjectedIdentity 回到 local / memory', () => {
-    setInjectedIdentity({ privHex: INJECTED_SEED });
+    setInjectedIdentity({ ed25519Priv: INJECTED_SEED });
     expect(identitySource()).toBe('injected');
     clearInjectedIdentity();
     expect(['local', 'memory']).toContain(identitySource());
@@ -87,7 +87,7 @@ describe('注入身份（§10.2）', () => {
   it('注入后 loadIdentity 直接返回注入身份（优先于 IDB）', async () => {
     const open = vi.fn();
     installFakeIndexedDb(open);
-    setInjectedIdentity({ privHex: INJECTED_SEED });
+    setInjectedIdentity({ ed25519Priv: INJECTED_SEED });
 
     const identity = await loadIdentity();
     expect(identity.privHex).toBe(INJECTED_SEED);
@@ -102,7 +102,7 @@ describe('注入身份不落盘（本任务的验收点）', () => {
     const open = vi.fn();
     installFakeIndexedDb(open);
 
-    expect(setInjectedIdentity({ privHex: INJECTED_SEED })).toBe(true);
+    expect(setInjectedIdentity({ ed25519Priv: INJECTED_SEED })).toBe(true);
     // 连读两次（模拟 App 的初始化 + onInit 后刷新）
     await loadIdentity();
     await loadIdentity();
@@ -129,7 +129,7 @@ describe('注入身份不落盘（本任务的验收点）', () => {
 describe('身份不外发（sendToParent 兜底）', () => {
   it('含 privHex 字段 / 含种子值的消息被拒绝，正常消息照发', () => {
     setEmbedded(true);
-    setInjectedIdentity({ privHex: INJECTED_SEED });
+    setInjectedIdentity({ ed25519Priv: INJECTED_SEED });
     expect(secretHexValues()).toContain(INJECTED_SEED);
 
     // 预期会 warn（拒绝外发），把它静音以免污染测试输出

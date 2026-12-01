@@ -1,9 +1,20 @@
-/** 照片卡片层（阶段 13 / W13-2：从 `showcase/src/ui/PhotoCards.tsx` **复制**）。
+/** 照片卡片层（阶段 13 / W13-2 复制自 showcase；阶段 18 / W18-4 改为「定格」）。
  *
- * 逻辑一行未改 —— 黄金角散布、避让光点、密度截断（`MAX_CARDS`）、成对分离、
- * 引线锚点这些都是 showcase 里按真机截图调过的参数，重写只会更差。
- * 只把它挪进 `theme-dark/` 成为独立副本（本仓库红线禁止 app import showcase）。
- * 卡片配色来自 `.theme-dark .card*`（见 `theme-dark/styles.css`）。
+ * ## 阶段 18 改了什么，为什么
+ *
+ * 原实现每帧把卡片从"照片的屏幕位置"推离播放头（`MIN_HEAD_DIST`），
+ * 于是光点一动，所有卡片跟着一起晃 —— 用户看到的是一堆标签追着光点跑。
+ *
+ * 现在卡片的位置**只由照片自己的屏幕坐标 + 序号决定**：
+ *
+ *     位置 = f(照片投影坐标, 卡片序号, 视口)      —— 与 headX / headY 无关
+ *
+ * 光点经过卡片时不再推它，而是把这张卡的透明度压到 25%（`HEAD_FADE_ALPHA`）：
+ * 既保证光晕可见（原来的目的），又不让标签移动。引线仍用 `anchors`，
+ * 所以"线从站点拉过去"的观感保留。
+ *
+ * 黄金角散布、密度截断（`MAX_CARDS`）、安全区夹取、成对分离这些按真机截图调过的
+ * 参数**一律保留** —— 它们决定"卡片摆在哪"，与"卡片会不会动"是两件事。
  */
 
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
@@ -48,8 +59,8 @@ const SAFE_TOP = 56;
 const SAFE_BOTTOM = 92;
 const SAFE_LEFT = 40;
 const SAFE_RIGHT = 40;
-/** 卡片中心与光点的最小距离。卡片半对角线 = √(66²+84²) ≈ 107 < 159.6，任何角度都不会包住光点 */
-const MIN_HEAD_DIST = CARD_H * 0.95;
+/** 光点落进卡片矩形时把透明度压到这个比例（**不移动卡片**，见文件头）。 */
+const HEAD_FADE_ALPHA = 0.25;
 /** 首次越过后至少停留这么久，否则 4x 速度下卡片只会闪一下 */
 const LINGER_MS = 2600;
 const REVEAL_MS = 320;
@@ -198,24 +209,15 @@ export const PhotoCards = forwardRef<PhotoCardsHandle, PhotoCardsProps>(function
           }
           if (el.style.display !== 'block') el.style.display = 'block';
 
-          // 黄金角散布
+          // 黄金角散布：偏移只由**序号**决定，所以同一张卡在整段播放里
+          // 相对自己的站点是固定的 —— 光点怎么走都不会推它（阶段 18 / W18-4）。
           const angle = i * 2.399963;
           const radius = 96 + (i % 3) * 26;
           let cx = ax + Math.cos(angle) * radius;
           let cy = ay + Math.sin(angle) * radius * 0.72;
 
-          // ① 先避开光点：卡片压在播放头上会让光晕完全看不见（实测 80% 时刻就是如此）
-          const awayX = cx - headX;
-          const awayY = cy - headY;
-          const awayDist = Math.hypot(awayX, awayY);
-          if (awayDist < MIN_HEAD_DIST) {
-            const pushAngle = awayDist < 1e-3 ? angle : Math.atan2(awayY, awayX);
-            cx = headX + Math.cos(pushAngle) * MIN_HEAD_DIST;
-            cy = headY + Math.sin(pushAngle) * MIN_HEAD_DIST;
-          }
-
-          // ② 再夹取进安全区（顺序不能反：夹取后再避让会又把卡片推出视口）。
-          // 底部 92px 让开时间轴，否则卡片底边会被切掉。
+          // 夹取进安全区（底部 92px 让开时间轴，否则卡片底边会被切掉）。
+          // 这里**不再避让光点**：那正是"标签追着光点飘"的根源。
           cx = clamp(cx, minCx, maxCx);
           cy = clamp(cy, minCy, maxCy);
 
@@ -298,18 +300,14 @@ export const PhotoCards = forwardRef<PhotoCardsHandle, PhotoCardsProps>(function
           const el = nodes.current[i];
           if (!el) continue;
 
-          let cx = slots[slot];
-          let cy = slots[slot + 1];
-          const awayX = cx - headX;
-          const awayY = cy - headY;
-          const awayDist = Math.hypot(awayX, awayY);
-          if (awayDist < MIN_HEAD_DIST) {
-            const pushAngle = awayDist < 1e-3 ? i * 2.399963 : Math.atan2(awayY, awayX);
-            cx = headX + Math.cos(pushAngle) * MIN_HEAD_DIST;
-            cy = headY + Math.sin(pushAngle) * MIN_HEAD_DIST;
-          }
-          cx = clamp(cx, minCx, maxCx);
-          cy = clamp(cy, minCy, maxCy);
+          const cx = clamp(slots[slot], minCx, maxCx);
+          const cy = clamp(slots[slot + 1], minCy, maxCy);
+
+          // 光点落进卡片矩形 → 只降透明度，**不改位置**（改位置就又变成"追着跑"）。
+          // 半宽/半高各放 6px，让"快压上"时就开始淡，而不是突然消失。
+          const coversHead =
+            Math.abs(cx - headX) < CARD_W / 2 + 6 && Math.abs(cy - headY) < CARD_H / 2 + 6;
+          const alpha = coversHead ? (slots[slot + 2] as number) * HEAD_FADE_ALPHA : (slots[slot + 2] as number);
 
           el.style.transform =
             'translate3d(' +
@@ -319,7 +317,7 @@ export const PhotoCards = forwardRef<PhotoCardsHandle, PhotoCardsProps>(function
             'px,0) scale(' +
             (slots[slot + 3] as number).toFixed(3) +
             ')';
-          el.style.opacity = (slots[slot + 2] as number).toFixed(3);
+          el.style.opacity = alpha.toFixed(3);
 
           const base = i * ANCHOR_STRIDE;
           anchorData[base] = proj.ox + (scene.photoMX[i] - proj.cx) * proj.scaleX;

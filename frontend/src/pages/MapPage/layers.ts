@@ -101,6 +101,21 @@ export interface RenderPlan {
  * - 坐标非法（NaN / 越界）的点**整点丢弃**：宁可少画一个点，
  *   也不能把 NaN 喂给高德（它的表现是静默画到 (0,0)，几内达湾里一个点）。
  */
+/**
+ * 渲染计划里"模糊圈"的条数（阶段 19 / P19-2）。
+ *
+ * 模糊点走 `Circle`、不画 `Marker`，所以**不能用 Marker 数去数位置**。
+ * 口径：`kind === 'circle' && radius > 0`。这是"位置"的一部分，
+ * 不是"额外的点" —— 文案要把它说清楚（`N 个位置，含 M 个模糊圈`）。
+ */
+export function countFuzzyCircles(items: readonly RenderItem[]): number {
+  let count = 0;
+  for (const item of items) {
+    if (item.kind === 'circle' && item.radius > 0) count += 1;
+  }
+  return count;
+}
+
 export function planMapRender(points: readonly MapPointInput[], visibility: LayerVisibility = DEFAULT_LAYER_VISIBILITY): RenderPlan {
   const items: RenderItem[] = [];
   let hidden = 0;

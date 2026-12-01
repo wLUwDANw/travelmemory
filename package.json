@@ -10,10 +10,10 @@
     "apps/trailshare-standalone"
   ],
   "scripts": {
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
-    "build": "npm run build --workspaces --if-present",
-    "check:boundaries": "node tools/check-import-boundaries.mjs",
+    "typecheck": "node tools/run-workspace-scripts.mjs typecheck",
+    "test": "node tools/run-workspace-scripts.mjs test",
+    "build": "node tools/run-workspace-scripts.mjs build",
+    "check:boundaries": "node --test tools/check-import-boundaries.test.mjs && node tools/check-import-boundaries.mjs",
     "check": "npm run typecheck && npm run test && npm run check:boundaries"
   },
   "devDependencies": {

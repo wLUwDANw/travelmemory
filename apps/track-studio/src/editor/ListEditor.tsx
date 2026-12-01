@@ -1,0 +1,315 @@
+/** 文字版列表编辑器（阶段 18 / W18-2）。
+ *
+ * ## 它只做一件事：把 `EditableJourney` 摊成"天 → 站"的行
+ *
+ * 不做坐标计算、不碰地图、不持有副本。所有改动都变成 `onChange(next)`，
+ * 由父组件压进撤销栈 —— 这样"列表改一下、画布立刻跟着变"是天然的：
+ * 两个编辑器读的是同一个 `draft`。
+ *
+ * ## 三个交互决定
+ *
+ * 1. **改名在失焦时提交**。逐字符提交会把"西湖"拆成两条历史（西 / 西湖），
+ *    撤销一次只退一个字。输入框本地存草稿，blur / Enter 才 `renameStop`。
+ * 2. **排序有两个入口**：拖动整行（鼠标）+ ↑ / ↓ 按钮（键盘）。
+ *    只做拖动的话，键盘用户没法排序 —— 这是任务书"Tab 能到所有控件"的底线。
+ * 3. **无坐标只打标，不禁用**。任务书说"不给进线"，但用户仍然可以改名/删/调序；
+ *    真正过滤发生在 `draftToTrailPhotos`，这里只把后果说清楚（"播放时跳过"）。
+ */
+
+import { useEffect, useRef, useState } from 'react';
+
+import { TRANSPORT_MODES, TRANSPORT_STYLE } from '@travelmemory/trail';
+
+import {
+  removePhoto,
+  removeStop,
+  renameStop,
+  reorderStops,
+  setTransport,
+  stopIsPlaced,
+  type EditableJourney,
+  type EditableStop,
+} from '../core/editorModel';
+import './editor.css';
+
+export interface ListEditorProps {
+  draft: EditableJourney;
+  /** 提交一次改动（父组件负责压历史栈）。 */
+  onChange: (next: EditableJourney) => void;
+  /** 切到地图版编辑器。**没有实现时不要传**：宁可不显示按钮，也不摆一个点了没反应的假开关。 */
+  onOpenCanvas?: () => void;
+  /** 再加几张照片。`input[type=file]` 由调用方持有，组件只负责按钮。 */
+  onAddPhotos?: () => void;
+  /** 顶部一行状态说明（"正在接收主应用的照片…"这类）。 */
+  notice?: string;
+  /**
+   * 有照片缺坐标时的批量补点入口。
+   *
+   * 不传就不显示 —— 深色独立版靠画布拖动定位，没有这个页面；
+   * 浅色嵌入版有（`LocationEditor` 能地图点选，比拖站点精确）。
+   */
+  onFixLocations?: () => void;
+  onPlay: () => void;
+  onBack: () => void;
+  /** 播放时会被跳过的照片数（来自 `unplacedPhotoIds`）。 */
+  skippedCount: number;
+}
+
+/** 分组：按 `date` 聚站，日期未知的排最后。 */
+function groupByDate(draft: EditableJourney): Array<{ date: string; stops: EditableStop[] }> {
+  const groups: Array<{ date: string; stops: EditableStop[] }> = [];
+  for (const stop of draft.stops) {
+    const last = groups[groups.length - 1];
+    if (last && last.date === stop.date) last.stops.push(stop);
+    else groups.push({ date: stop.date, stops: [stop] });
+  }
+  // 日期未知（''）排最后：与 `editorModel.normalize` 的排序一致
+  return groups.sort((a, b) => {
+    const ka = a.date || '9999-12-31';
+    const kb = b.date || '9999-12-31';
+    return ka.localeCompare(kb);
+  });
+}
+
+/** 名称输入框：本地缓冲，失焦/回车才提交（见文件头第 1 条）。 */
+function NameField({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (next: string) => void;
+}) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  const commit = (): void => {
+    const trimmed = text.trim();
+    if (trimmed.length === 0) {
+      setText(value); // 空名字不合法：退回原值，不提交
+      return;
+    }
+    if (trimmed !== value) onCommit(trimmed);
+  };
+  return (
+    <input
+      className="editor-name"
+      type="text"
+      value={text}
+      aria-label="地点名"
+      onChange={(event) => setText(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          commit();
+          (event.target as HTMLInputElement).blur();
+        }
+        if (event.key === 'Escape') {
+          setText(value);
+          (event.target as HTMLInputElement).blur();
+        }
+      }}
+    />
+  );
+}
+
+export function ListEditor({
+  draft,
+  onChange,
+  onOpenCanvas,
+  onAddPhotos,
+  notice,
+  onFixLocations,
+  onPlay,
+  onBack,
+  skippedCount,
+}: ListEditorProps): JSX.Element {
+  /** 拖动中的站点 id（用 ref 而不是 state：dragstart 到 drop 之间不需要重渲染）。 */
+  const draggingId = useRef<string | null>(null);
+  const groups = groupByDate(draft);
+
+  const photosTotal = draft.stops.reduce((sum, stop) => sum + stop.photos.length, 0);
+  const unplacedStops = draft.stops.filter((stop) => !stopIsPlaced(stop)).length;
+
+  const handleDrop = (date: string, toIndexInDay: number): void => {
+    const id = draggingId.current;
+    draggingId.current = null;
+    if (!id) return;
+    const target = draft.stops.find((stop) => stop.id === id);
+    if (!target || target.date !== date) return; // 跨天不在这里做：日期是事实，靠"改日期"而非拖动
+    onChange(reorderStops(draft, id, toIndexInDay));
+  };
+
+  return (
+    <div className="editor">
+      <header className="editor-toolbar">
+        <button type="button" className="btn btn-ghost" onClick={onBack}>
+          ← 返回
+        </button>
+        <div className="editor-title">
+          {draft.title} · {draft.stops.length} 站 / {photosTotal} 张
+        </div>
+        <div className="editor-actions">
+          {onOpenCanvas && (
+            <button
+              type="button"
+              className="btn"
+              onClick={onOpenCanvas}
+              data-view-switch="canvas"
+            >
+              地图版
+            </button>
+          )}
+          {onAddPhotos && (
+            <button type="button" className="btn" onClick={onAddPhotos} data-action="add-photos">
+              ＋ 照片
+            </button>
+          )}
+          <button type="button" className="btn btn-primary" onClick={onPlay}>
+            播放轨迹
+          </button>
+        </div>
+      </header>
+
+      {notice ? <p className="editor-hint">{notice}</p> : null}
+
+      {(unplacedStops > 0 || skippedCount > 0) && (
+        <p className="editor-hint">
+          {unplacedStops > 0 && <>有 {unplacedStops} 个站点没有位置，</>}
+          {skippedCount > 0 ? `${skippedCount} 张照片播放时会跳过。` : '这些站点不会出现在轨迹上。'}
+          切到「地图版」点一下就能给它们定位。
+          {onFixLocations && (
+            <button type="button" className="editor-inline-btn" onClick={onFixLocations}>
+              逐张补坐标
+            </button>
+          )}
+        </p>
+      )}
+
+      <div className="editor-days">
+        {groups.map((group) => (
+          <section key={group.date || 'unknown'} className="editor-day">
+            <h3 className="editor-day-title">
+              {group.date || '日期未知'}
+              <span className="editor-day-count">{group.stops.length} 站</span>
+            </h3>
+
+            {group.stops.map((stop, indexInDay) => {
+              const placed = stopIsPlaced(stop);
+              const cover = stop.photos.find((photo) => photo.thumbnailDataUrl)?.thumbnailDataUrl;
+              return (
+                <div
+                  key={stop.id}
+                  className={`editor-row${placed ? '' : ' editor-row--unplaced'}`}
+                  draggable
+                  onDragStart={() => {
+                    draggingId.current = stop.id;
+                  }}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    handleDrop(group.date, indexInDay);
+                  }}
+                >
+                  <div className="editor-thumb" aria-hidden="true">
+                    {cover ? <img src={cover} alt="" /> : <span>空站</span>}
+                  </div>
+
+                  <div className="editor-main">
+                    <NameField
+                      value={stop.name}
+                      onCommit={(name) => onChange(renameStop(draft, stop.id, name))}
+                    />
+                    <div className="editor-meta">
+                      <span>{stop.photos.length} 张</span>
+                      {!placed && <span className="editor-unplaced">未定位</span>}
+                      {stop.manualLat !== undefined && <span className="editor-manual">已手动定位</span>}
+                    </div>
+                  </div>
+
+                  <label className="editor-transport">
+                    <span className="editor-transport-label">到下一站</span>
+                    <select
+                      className="transport-select"
+                      value={stop.transportToNext}
+                      aria-label={`${stop.name} 到下一站的交通方式`}
+                      onChange={(event) =>
+                        onChange(
+                          setTransport(
+                            draft,
+                            stop.id,
+                            event.target.value as (typeof TRANSPORT_MODES)[number],
+                          ),
+                        )
+                      }
+                    >
+                      {TRANSPORT_MODES.map((mode) => (
+                        <option key={mode} value={mode}>
+                          {TRANSPORT_STYLE[mode].label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div className="editor-row-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      aria-label={`把 ${stop.name} 上移`}
+                      disabled={indexInDay === 0}
+                      onClick={() => onChange(reorderStops(draft, stop.id, indexInDay - 1))}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      aria-label={`把 ${stop.name} 下移`}
+                      disabled={indexInDay === group.stops.length - 1}
+                      onClick={() => onChange(reorderStops(draft, stop.id, indexInDay + 1))}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      aria-label={`删除 ${stop.name}`}
+                      onClick={() => onChange(removeStop(draft, stop.id))}
+                    >
+                      删除
+                    </button>
+                  </div>
+
+                  {stop.photos.length > 0 && (
+                    <ul className="editor-photos">
+                      {stop.photos.map((photo) => (
+                        <li key={photo.id} className="editor-photo">
+                          <img src={photo.thumbnailDataUrl} alt="" />
+                          <button
+                            type="button"
+                            className="editor-photo-remove"
+                            aria-label={`删除照片 ${photo.name}`}
+                            onClick={() => onChange(removePhoto(draft, photo.id))}
+                          >
+                            ×
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        ))}
+      </div>
+
+      {draft.stops.length === 0 && (
+        <p className="editor-empty">
+          还没有照片。
+          {onAddPhotos ? '点右上角「＋ 照片」选几张，' : '回到上一页导入照片，'}
+          或切到「地图版」在画布上点一下先放个站。
+        </p>
+      )}
+    </div>
+  );
+}

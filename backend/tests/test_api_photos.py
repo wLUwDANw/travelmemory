@@ -423,3 +423,48 @@ async def test_trips_list_preserves_assigned_order(
     assert datetime.fromisoformat(trip["ended_at"]) == datetime(2026, 4, 12, 9, 30, tzinfo=UTC)
     # 手动分配过的行程标成 manual，退出 rebuild_user_trips 的删除范围
     assert trip["source"] == "manual"
+
+# ---------------------------------------------------------------- P19-3：补拍摄时间
+
+
+async def test_patch_photo_time_writes_both_columns(
+    client: httpx.AsyncClient, db_user, photo_import_enabled
+) -> None:
+    """带 +08:00 的时间：UTC 列换算、墙钟列保留 —— 按天聚合才不会跑到前一天。"""
+    imported = await client.post(
+        _IMPORT_URL, files=_upload(_jpeg_bytes(dt_original=_T1, gps=HZ_GPS))
+    )
+    assert imported.status_code == 200
+    photo_id = imported.json()["photos"][0]["id"]
+
+    response = await client.patch(
+        f"/api/v1/photos/{photo_id}/time",
+        json={"taken_at": "2025-10-04T09:30:00+08:00"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["id"] == photo_id
+    assert body["taken_at"].startswith("2025-10-04T01:30")
+    assert body["taken_at_local"] == "2025-10-04T09:30:00"
+
+
+async def test_patch_photo_time_rejects_garbage_and_unknown(
+    client: httpx.AsyncClient, db_user, photo_import_enabled
+) -> None:
+    imported = await client.post(
+        _IMPORT_URL, files=_upload(_jpeg_bytes(dt_original=_T1, gps=HZ_GPS))
+    )
+    photo_id = imported.json()["photos"][0]["id"]
+
+    bad = await client.patch(
+        f"/api/v1/photos/{photo_id}/time", json={"taken_at": "not-a-date"}
+    )
+    assert bad.status_code == 422
+    assert "拍摄时间不合法" in bad.json()["detail"]
+
+    unknown = await client.patch(
+        "/api/v1/photos/00000000-0000-0000-0000-000000000000/time",
+        json={"taken_at": "2025-10-04T09:30:00Z"},
+    )
+    assert unknown.status_code == 404

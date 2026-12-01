@@ -16,6 +16,7 @@
     "@travelmemory/amap-loader": "*",
     "@travelmemory/geo": "*",
     "@travelmemory/journey-transfer": "*",
+    "@travelmemory/module-contract": "*",
     "@travelmemory/photo-source": "*",
     "@travelmemory/trail": "*",
     "react": "^18.3.1",

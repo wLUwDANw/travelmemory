@@ -81,6 +81,19 @@ export function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return out;
 }
 
+/** `Uint8Array` → **同 realm 的 Uint8Array 副本**（WebCrypto 的 BufferSource）。
+ *
+ * 为什么不直接传 `toArrayBuffer()` 的结果：WebCrypto 规范两者都收，但 Node 20 + jsdom
+ * 下 `subtle.importKey` / `encrypt` 对**跨 realm 的裸 ArrayBuffer** 会挂起 ——
+ * 不 resolve 也不 reject，调用方只能等到超时（CI 实测：分享生成卡到 40s waitFor 失败）。
+ * 传 Uint8Array 视图在浏览器与 Node 20/22 上行为一致，且同样满足"独立副本"的要求。
+ */
+export function toBufferSource(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(bytes.byteLength);
+  out.set(bytes);
+  return out;
+}
+
 /** `ArrayBuffer` → `Uint8Array`（打包前把照片字节喂给 `crypto.subtle`）。 */
 export function toBytes(buffer: ArrayBuffer): Uint8Array {
   return new Uint8Array(buffer);

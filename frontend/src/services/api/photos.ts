@@ -106,9 +106,6 @@ export interface ImportPhotosResult {
   duplicates: number;
   failed: number;
   photos: ImportedPhoto[];
-  /** @deprecated 后端已不再返回 `trip_ids`（导入不产生行程，见阶段 7 的架构调整）。
-   *  字段保留是为了让既有调用点逐个迁移，迁移完成后删除。 */
-  tripIds: string[];
 }
 
 /** 可注入的客户端配置。留空则回落到环境变量 / 全局 fetch。 */
@@ -193,9 +190,6 @@ export async function importPhotos(
     duplicates: asCount(payload.duplicates),
     failed: asCount(payload.failed),
     photos: (payload.photos ?? []).map((item) => toImportedPhoto(item as RawImportedPhoto | null)),
-    // 后端不再回 trip_ids（导入不聚类）。给个空数组让既有调用点不炸，
-    // 但它们不该再读这个值 —— 行程由用户手动组建。
-    tripIds: [],
   };
 }
 
@@ -319,6 +313,41 @@ export async function listPhotos(options?: PhotosApiOptions): Promise<PhotoListI
  * 后端把 Pydantic 的字段错误折成了一句中文（见 `api/v1/photos.py`），
  * 这里原样带进 `Error.message`，调用方直接弹给用户就能看懂。
  */
+/**
+ * 给照片补拍摄时间（阶段 19 / P19-3）。
+ *
+ * 后端会**自己推导**两个列（`taken_at` 时刻 / `taken_at_local` 墙钟），
+ * 客户端只提供它真正知道的那一个 ISO 时间戳 —— 同时传两个等于允许自相矛盾。
+ */
+export async function patchPhotoTime(
+  photoId: string,
+  takenAt: string,
+  options?: PhotosApiOptions,
+): Promise<PhotoListItem> {
+  const url = `${resolveBaseUrl(options)}/api/v1/photos/${encodeURIComponent(photoId)}/time`;
+  let response: Response;
+  try {
+    response = await resolveFetch(options)(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ taken_at: takenAt }),
+    });
+  } catch (err) {
+    throw new Error(`拍摄时间补写失败：网络请求异常（${describeError(err)}）`);
+  }
+
+  if (response.status === 404) {
+    throw new Error('拍摄时间补写失败：照片不存在，或后端尚未启用照片导入能力');
+  }
+  if (!response.ok) {
+    const body = excerpt(await response.text());
+    throw new Error(`拍摄时间补写失败：HTTP ${response.status}${body ? ` —— ${body}` : ''}`);
+  }
+
+  const payload = (await response.json()) as RawPhotoListItem;
+  return toPhotoListItem(payload);
+}
+
 export async function patchPhotoLocation(
   photoId: string,
   lat: number,

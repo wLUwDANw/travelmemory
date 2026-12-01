@@ -21,7 +21,7 @@
  * 写错等于没配，且**不会报错** —— 见 loader 的文件头注释。
  */
 
-import { loadAmapScript } from '@travelmemory/amap-loader';
+import { loadAmap as loadAmapWithPolicy } from '@travelmemory/amap-loader';
 
 /** 经纬度（高德口径：GCJ-02）。字段顺序刻意为 `(lng, lat)`，与高德 API 一致。 */
 export interface AmapLngLat {
@@ -75,9 +75,11 @@ export const AMAP_LOAD_TIMEOUT_MS = 15000;
  * @param securityCode 安全密钥（可选；loader 会在插 script **之前**注入）
  */
 export function loadAmap(key: string, securityCode = ''): Promise<AmapNamespace> {
-  return loadAmapScript<AmapNamespace>({
+  return loadAmapWithPolicy<AmapNamespace>({
     key,
     securityJsCode: securityCode,
     timeoutMs: AMAP_LOAD_TIMEOUT_MS,
+    // 失败抛错，由 PlaceMap 兜成降级格网（与主应用同一策略）
+    failure: 'throw',
   });
 }

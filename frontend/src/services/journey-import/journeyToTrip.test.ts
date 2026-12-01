@@ -105,7 +105,6 @@ function importResult(ids: readonly string[]): ImportPhotosResult {
     duplicates: 0,
     failed: 0,
     photos: ids.map(importedPhoto),
-    tripIds: [],
   };
 }
 
@@ -498,5 +497,131 @@ describe('importJourneyToMain —— 调用顺序与参数', () => {
       ),
     ).rejects.toThrow(/版本不匹配/);
     expect(importPhotosFake).not.toHaveBeenCalled();
+  });
+});
+
+describe('导回时写缩略图缓存（P18-1）', () => {
+  it('每张成功入库的照片都把缩略图写进本机缓存（key 是后端返回的 photo id）', async () => {
+    const store = new Map<string, ArrayBuffer>();
+    const puts: Array<{ id: string; edge: number; bytes: number }> = [];
+    let n = 0;
+
+    const result = await importJourneyToMain(fivePhotos(), {
+      importPhotos: async () => {
+        n += 1;
+        return importResult([`photo-${n}`]);
+      },
+      createTrip: async () => tripView('trip-1'),
+      assignTripPhotos: async (tripId: string) => tripView(tripId),
+      patchPhotoLocation: async (photoId: string) => photoListItem(photoId),
+      thumbs: {
+        put: async (id, edge, bytes) => {
+          puts.push({ id, edge, bytes: bytes.byteLength });
+          store.set(id, bytes);
+        },
+      },
+    });
+
+    expect(result.photoCount).toBe(5);
+    expect(puts).toHaveLength(5);
+    // 三参签名与 `TripDrawer` 一致；maxEdge 必须与 MapPage 的 THUMB_MAX_EDGE 同值
+    expect(puts.every((item) => item.edge === 256)).toBe(true);
+    expect(puts.map((item) => item.id)).toEqual([
+      'photo-1',
+      'photo-2',
+      'photo-3',
+      'photo-4',
+      'photo-5',
+    ]);
+    expect(puts.every((item) => item.bytes === 64)).toBe(true);
+
+    // 缓存里有字节 → 相册/轨迹演示不会再因为"没有缩略图"跳过这张照片
+    expect(store.get('photo-1')?.byteLength).toBe(64);
+  });
+
+  it('缓存写入失败不阻塞导回（照片仍然入库、行程仍然建好）', async () => {
+    const result = await importJourneyToMain(fivePhotos(), {
+      importPhotos: async () => importResult(['photo-x']),
+      createTrip: async () => tripView('trip-2'),
+      assignTripPhotos: async (tripId: string) => tripView(tripId),
+      patchPhotoLocation: async (photoId: string) => photoListItem(photoId),
+      thumbs: {
+        put: async () => {
+          throw new Error('QuotaExceededError');
+        },
+      },
+    });
+
+    expect(result.tripId).toBe('trip-2');
+    expect(result.photoCount).toBe(5);
+  });
+});
+
+describe('导回时补拍摄时间（P19-3）', () => {
+  it('包里有 takenAt → 按入库后的 photo id 写回，且发生在挂行程之前', async () => {
+    const calls: string[] = [];
+    let n = 0;
+
+    const result = await importJourneyToMain(
+      rawJourney([
+        {
+          date: '2026-04-18',
+          places: [
+            {
+              name: 'A',
+              photos: [
+                { id: 'a', thumbnailDataUrl: thumb(), takenAt: '2026-04-18T01:00:00.000Z' },
+                { id: 'b', thumbnailDataUrl: thumb() },
+              ],
+            },
+          ],
+        },
+      ]),
+      {
+        importPhotos: async () => {
+          n += 1;
+          return importResult([`photo-${n}`]);
+        },
+        createTrip: async () => tripView('trip-3'),
+        assignTripPhotos: async (tripId: string) => {
+          calls.push(`assign:${tripId}`);
+          return tripView(tripId);
+        },
+        patchPhotoLocation: async (photoId: string) => photoListItem(photoId),
+        patchPhotoTime: async (photoId: string, takenAt: string) => {
+          calls.push(`time:${photoId}:${takenAt}`);
+          return photoListItem(photoId);
+        },
+      },
+    );
+
+    expect(result.photoCount).toBe(2);
+    // 只有带 takenAt 的那张写时间；没有的跳过，不编造
+    expect(calls).toEqual(['time:photo-1:2026-04-18T01:00:00.000Z', 'assign:trip-3']);
+  });
+
+  it('写时间失败不阻塞导回（照片与行程照常建立）', async () => {
+    const result = await importJourneyToMain(
+      rawJourney([
+        {
+          date: '2026-04-18',
+          places: [
+            { name: 'A', photos: [{ id: 'a', thumbnailDataUrl: thumb(), takenAt: '2026-04-18T01:00:00.000Z' }] },
+          ],
+        },
+      ]),
+      {
+        importPhotos: async () => importResult(['photo-1']),
+        createTrip: async () => tripView('trip-4'),
+        assignTripPhotos: async (tripId: string) => tripView(tripId),
+        patchPhotoLocation: async (photoId: string) => photoListItem(photoId),
+        patchPhotoTime: async () => {
+          throw new Error('HTTP 500');
+        },
+      },
+    );
+
+    expect(result.tripId).toBe('trip-4');
+    expect(result.photoCount).toBe(1);
   });
 });

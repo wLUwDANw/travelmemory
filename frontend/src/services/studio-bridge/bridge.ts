@@ -33,16 +33,19 @@
  * 引一个 "iframe 通信库" 只会多一层看不见的 origin 判定。
  */
 
-import type { StudioChildMessage, StudioInitPayload } from './types';
+import { PROTOCOL_VERSION } from '@travelmemory/module-contract';
+import type { ChildToHostMessage, BridgeInitPayload } from '@travelmemory/module-contract';
 
 /** 桥要回调给 UI 的四件事。除 `onReady` 外都可选：不关心就传 undefined。 */
 export interface StudioBridgeHandlers {
   /** 收到 `ready` 时调用：**返回**要注入的载荷（可以是异步的，比如读缩略图）。 */
-  onReady: () => StudioInitPayload | Promise<StudioInitPayload>;
+  onReady: () => BridgeInitPayload | Promise<BridgeInitPayload>;
   /** 小应用要求把一份 journey 导回主应用（`{ type: 'import-to-main' }`）。 */
   onImportToMain?: (journey: unknown) => void | Promise<void>;
   /** 小应用要求下载一个文件（`{ type: 'download' }`）。 */
   onDownload?: (blob: Blob, filename: string) => void;
+  /** 小应用请求关闭自己（`{ type: 'request-close' }`）。宿主关掉嵌入层即可。 */
+  onRequestClose?: () => void;
   /** 小应用报告错误，或桥自己出问题（`{ type: 'error' }` / 序列化失败）。 */
   onError?: (message: string) => void;
 }
@@ -59,7 +62,7 @@ export interface StudioBridge {
   /** 移除监听。**幂等**：重复调用不会抛错，也不会重复移除。 */
   dispose: () => void;
   /** 主动发一次 `init`（正常流程由 `ready` 触发；调试或重试时才需要手动调）。 */
-  sendInit: (payload: StudioInitPayload) => void;
+  sendInit: (payload: BridgeInitPayload) => void;
 }
 
 /** 从错误的初值里取一句能看的文案。 */
@@ -74,7 +77,7 @@ function describeError(err: unknown): string {
  * Blob 不在 `init` 里出现。`byteLength === 0` 的（transfer 过的残留）跳过 ——
  * 移交一个空 buffer 会把小应用那张照片变成 0 字节，而它那边只会静默丢弃。
  */
-export function collectTransferables(payload: StudioInitPayload): Transferable[] {
+export function collectTransferables(payload: BridgeInitPayload): Transferable[] {
   const seen = new Set<ArrayBuffer>();
   const out: Transferable[] = [];
   for (const photo of payload.photos ?? []) {
@@ -125,13 +128,18 @@ export function createStudioBridge(options: StudioBridgeOptions): StudioBridge {
     }
   };
 
-  const sendInit = (payload: StudioInitPayload): void => {
+  const sendInit = (payload: BridgeInitPayload): void => {
     if (disposed) return;
-    post({ type: 'init', payload }, collectTransferables(payload));
+    // 版本放在**信封顶层**（不在 payload 里）：子应用要在解析照片之前就能拒绝，
+    // 否则会先花时间 transfer 一堆字节，再发现版本不对。
+    post(
+      { type: 'init', protocol: PROTOCOL_VERSION, payload },
+      collectTransferables(payload),
+    );
   };
 
   const handleReady = async (): Promise<void> => {
-    let payload: StudioInitPayload;
+    let payload: BridgeInitPayload;
     try {
       payload = await handlers.onReady();
     } catch (err) {
@@ -152,13 +160,18 @@ export function createStudioBridge(options: StudioBridgeOptions): StudioBridge {
 
     const data: unknown = event.data;
     if (!data || typeof data !== 'object') return;
-    const message = data as Partial<StudioChildMessage> & { type?: unknown };
+    const message = data as Partial<ChildToHostMessage> & { type?: unknown };
 
     switch (message.type) {
       case 'ready':
         // 不设"只处理一次"的闸：dev 下 StrictMode 会让子应用挂载两次、发两次 ready，
         // 每次都重建载荷（`onReady` 负责重新读缩略图）才能保证第二次也拿到有效字节。
         void handleReady();
+        return;
+      case 'request-close':
+        // 只转发，不带任何参数：关哪一层是宿主的决定（分享与轨迹是同一个宿主，
+        // 但它们由不同的 state 打开，宿主自己知道该清哪个）。
+        handlers.onRequestClose?.();
         return;
       case 'import-to-main': {
         const journey = (message as { journey?: unknown }).journey;

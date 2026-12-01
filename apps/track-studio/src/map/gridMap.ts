@@ -84,18 +84,44 @@ export function planeToWgs84(
 }
 
 /**
- * 深色底上的省界配色（W14-5）。
+ * 底图配色。两套，**只差颜色不差画法**。
  *
- * 三条口径：普通边界要"看得见但不抢轨迹"（42% 透明），省界（每个面的外环）
- * 提亮到 72% + 粗 0.5px 让相邻两省之间有一条明确的分界，填充只给 28%
- * 的深蓝，用来把陆地和背景区分开、同时不压掉轨迹的荧光。
+ * 阶段 20：浅色嵌入版也要用这个格网（它的画布编辑器与深色版是同一个组件）。
+ * 用参数而不是"检测最近的 .theme-light 祖先"：canvas 里的颜色取不到 CSS 变量，
+ * 靠 DOM 探测会让画布和外面的按钮在两套主题里各错一次。
+ *
+ * 省界与格网用同一套口径：普通边界"看得见但不抢轨迹"（42% 透明），
+ * 省界外环提亮 + 粗 0.5px 让相邻两省有明确分界，填充只用来区分陆地与背景。
  */
-const OUTLINE_STYLE = {
-  color: 'rgba(100,180,255,0.42)',
-  majorColor: 'rgba(120,200,255,0.72)',
-  lineWidth: 0.9,
-  fillColor: 'rgba(20,40,80,0.28)',
+const PALETTES = {
+  dark: {
+    bg: ['#0a1523', '#070c16', '#04070d'],
+    crosshair: 'rgba(34,211,238,0.35)',
+    gridLine: 'rgba(125,211,252,0.09)',
+    label: 'rgba(124,142,166,0.7)',
+    outline: {
+      color: 'rgba(100,180,255,0.42)',
+      majorColor: 'rgba(120,200,255,0.72)',
+      lineWidth: 0.9,
+      fillColor: 'rgba(20,40,80,0.28)',
+    },
+  },
+  light: {
+    // 浅色底上压低对比：格网是参照物，不该比照片点更显眼
+    bg: ['#ffffff', '#f5f9fd', '#e9f0f8'],
+    crosshair: 'rgba(14,123,181,0.38)',
+    gridLine: 'rgba(14,123,181,0.13)',
+    label: 'rgba(91,107,127,0.78)',
+    outline: {
+      color: 'rgba(70,118,168,0.45)',
+      majorColor: 'rgba(32,82,132,0.62)',
+      lineWidth: 0.9,
+      fillColor: 'rgba(213,231,247,0.6)',
+    },
+  },
 } as const;
+
+export type GridPalette = keyof typeof PALETTES;
 
 /** 建离屏画布：优先 `OffscreenCanvas`，不支持（或抛错）时退回 DOM canvas。 */
 function createOutlineSurface(
@@ -173,6 +199,13 @@ export interface GridMapOptions {
   /** 是否由本层自己画格网（播放页 false，格网交给渲染器）。 */
   paintGrid: boolean;
   /**
+   * 底图配色，默认 `'dark'`。
+   *
+   * 阶段 20 新增：浅色嵌入版的画布编辑器用 `'light'`。**只影响颜色**，
+   * 投影、交互、省界加载全部不变 —— 两套主题走的是同一条绘制代码。
+   */
+  palette?: GridPalette;
+  /**
    * 是否尝试加载本地省界轮廓（W14-5，默认 `true`）。
    *
    * 成功：底图改画省界（**不再画格网**）；失败/为空：保持格网，行为与阶段 13 完全一致。
@@ -181,6 +214,16 @@ export interface GridMapOptions {
   outline?: boolean;
   /** 省界就绪状态变化。`true` 表示"从现在起不会再画格网"。 */
   onOutlineChange?: (ready: boolean) => void;
+  /**
+   * 视图变了（平移 / 缩放 / 容器尺寸变化）—— **通知**，不驱动重绘。
+   *
+   * 阶段 18 的画布编辑器在画布上叠了一层 DOM 站点标记，它们必须跟着视图走；
+   * 没有这个回调就只能自己猜中心点。
+   *
+   * 注意（上一版的教训）：重绘**不能**挂在这个回调上 —— 删掉回调就会静默
+   * 砍掉滚轮重绘。这里 `schedule()` 永远先执行，回调是可选的旁路。
+   */
+  onViewChange?: (view: { lng: number; lat: number; zoom: number }) => void;
 }
 
 /**
@@ -243,7 +286,8 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // 底色：与深色主题同一个色系（中心略亮，四周压暗），不像"空白"也不抢轨迹
+    const palette = PALETTES[options.palette ?? 'dark'];
+    // 底色：中心略亮、四周压暗，不像"空白"也不抢轨迹
     const bg = ctx.createRadialGradient(
       width * 0.5,
       height * 0.42,
@@ -252,9 +296,9 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
       height * 0.42,
       Math.hypot(width, height) * 0.62,
     );
-    bg.addColorStop(0, '#0a1523');
-    bg.addColorStop(0.55, '#070c16');
-    bg.addColorStop(1, '#04070d');
+    bg.addColorStop(0, palette.bg[0]);
+    bg.addColorStop(0.55, palette.bg[1]);
+    bg.addColorStop(1, palette.bg[2]);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, width, height);
 
@@ -265,7 +309,7 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
     }
 
     // 中心十字：让"镜头在哪"一眼可见（两种底图都保留，它是取点时的参照物）
-    ctx.strokeStyle = 'rgba(34,211,238,0.35)';
+    ctx.strokeStyle = palette.crosshair;
     ctx.beginPath();
     ctx.moveTo(width / 2 - 7, height / 2);
     ctx.lineTo(width / 2 + 7, height / 2);
@@ -283,7 +327,7 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
     const maxLat = invMercY(proj.cy + (0 - proj.oy) / proj.scaleY);
     const minLat = invMercY(proj.cy + (height - proj.oy) / proj.scaleY);
 
-    ctx.strokeStyle = 'rgba(125,211,252,0.09)';
+    ctx.strokeStyle = PALETTES[options.palette ?? 'dark'].gridLine;
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let lng = Math.floor(minLng / spacing) * spacing; lng <= maxLng; lng += spacing) {
@@ -299,7 +343,7 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
     ctx.stroke();
 
     ctx.font = '10px ui-monospace, "SF Mono", Menlo, monospace';
-    ctx.fillStyle = 'rgba(124,142,166,0.7)';
+    ctx.fillStyle = PALETTES[options.palette ?? 'dark'].label;
     ctx.fillText(`GRID  ${spacing.toFixed(2)}°   Z${zoom.toFixed(1)}`, 16, height - 16);
   };
 
@@ -327,7 +371,7 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
       if (!target) return;
       // 平面口径交给轮廓渲染器：GCJ 平面（播放页）不换算，WGS 平面（补点页）才换算一次
       renderChinaOutline(target.ctx, proj, provinces, {
-        ...OUTLINE_STYLE,
+        ...PALETTES[options.palette ?? 'dark'].outline,
         frame: options.coordinateSystem,
       });
       outlineCache = { key, dpr, canvas: target.canvas, ctx: target.ctx };
@@ -349,14 +393,18 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
     });
   };
 
-  /** 视图变更统一走这里：合并到下一帧重绘（`schedule` 内部已有帧合并）。 */
-  const queueViewChange = (): void => schedule();
+  /** 视图变更统一走这里：**先**合并重绘，**再**通知订阅方（顺序不能反）。 */
+  const queueViewChange = (): void => {
+    schedule();
+    options.onViewChange?.({ lng: centerLng, lat: centerLat, zoom });
+  };
 
   const measure = (): void => {
     const rect = container.getBoundingClientRect();
     width = Math.max(1, Math.round(rect.width));
     height = Math.max(1, Math.round(rect.height));
-    schedule();
+    // 尺寸变了投影就变了：叠在上面的站点标记必须重算（窗口拉伸/手机旋转）
+    queueViewChange();
   };
 
   /**
@@ -475,11 +523,11 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
     setCenter(lng: number, lat: number): void {
       centerLng = lng;
       centerLat = lat;
-      schedule();
+      queueViewChange();
     },
     setZoom(next: number): void {
       zoom = next;
-      schedule();
+      queueViewChange();
     },
     setInteractive(enabled: boolean): void {
       interactive = enabled;

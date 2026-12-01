@@ -351,6 +351,7 @@ PROJECT.md / README.md / Makefile / .gitignore / package.json
 | 18:29 | 16C：语义算法单一实现、标签生成器、404 收口、SessionStore 删除 | 91 条语义用例通过 |
 | 18:30 | 16D：全量回归 + 静态检查 + 文档更新 | 643 / 954 / 全绿 |
 | 18:35 | 写本报告与索引 | — |
+| 补记 11-29 | 归档 C 成员交付说明到 `docs/contributions/member-c-map-boundaries.md` | 原文照存；顶部注明基线快照与"分享协议包"判断已被阶段 17 部分推翻 |
 
 ---
 

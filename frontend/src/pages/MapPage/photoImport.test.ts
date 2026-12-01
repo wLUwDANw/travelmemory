@@ -26,7 +26,6 @@ function result(overrides: Partial<ImportPhotosResult> = {}): ImportPhotosResult
     duplicates: 0,
     failed: 0,
     photos: [],
-    tripIds: [],
     ...overrides,
   };
 }
@@ -80,7 +79,6 @@ describe('reduceImportState', () => {
         duplicates: 1,
         failed: 0,
         photos: [photo('p1'), photo('p2'), photo('p3')],
-        tripIds: ['t1'],
       }),
     });
 

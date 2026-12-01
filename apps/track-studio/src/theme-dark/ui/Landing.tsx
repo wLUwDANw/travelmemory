@@ -123,6 +123,20 @@ export function Landing({
 
         <div className="drop-hint">也可以直接把照片拖进这个页面</div>
       </div>
+      {/* 阶段 20：把"离线"这件事在**独立版**说清楚。
+          嵌入版（主应用里那套浅色界面）不再讲这句 —— 主应用自己要连后端和 AI，
+          在它里面说"零网络"是假话。用户明确要求把这两处说法反过来。 */}
+      <section className="landing-privacy" aria-labelledby="landing-privacy-title">
+        <h2 id="landing-privacy-title">这个版本完全离线</h2>
+        <p>
+          照片、坐标、视频都只在这台设备上处理：底图是自绘格网，省界来自本地数据，
+          整个页面不会向外网发任何请求。
+        </p>
+        <p>
+          想自己验证：按 F12 打开开发者工具 → Network 面板 → 操作一遍，
+          请求只会指向本页自己的地址。
+        </p>
+      </section>
       <div className="landing-foot">LOCAL ONLY · 照片不会离开你的电脑</div>
     </div>
   );

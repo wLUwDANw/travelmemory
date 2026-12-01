@@ -30,7 +30,7 @@ import type { SystemPhoto } from '@travelmemory/photo-source';
 import { placeNameFromFileName } from '../../core/photoImport';
 import { isValidLatLng } from '../../core/validate';
 import { buildTransportSegments } from '../transportPlan';
-import { createGridMap, type GridMapController } from '../map/gridMap';
+import { createGridMap, type GridMapController } from '../../map/gridMap';
 
 /**
  * 批量定位时给每张照片一点点扇形偏移（约 45m 递增）。

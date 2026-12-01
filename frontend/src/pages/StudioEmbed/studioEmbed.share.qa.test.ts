@@ -4,7 +4,7 @@
  *  为什么需要这一份：share 模式是主应用里唯一"会挑照片"的路径 ——
  *  只传该行程的照片、顺序必须是 `trip.items` 的顺序（小应用按数组顺序连轨迹，
  *  顺序错了回放会走回头路），并且必须打到 5175 那个 origin 上。
- *  这些规则以前只有 `selectStudioPhotos` 的纯函数测试，**没有一条测试能证明
+ *  这些规则以前只有 `selectBridgePhotos` 的纯函数测试，**没有一条测试能证明
  *  组件真的把 `trip` / `photos` 塞进了 init、真的发给了 5175**。
  *
  *  做法：把 iframe 的 `contentWindow.postMessage` 换成 spy（jsdom 不会真的投递消息），
@@ -207,7 +207,7 @@ describe('StudioEmbed —— share 模式的 init 载荷', () => {
     expect(ids).toEqual(['p2', 'p1']);
   });
 
-  it('identity 四个键名齐全（privHex / pubkey / ed25519Priv / ed25519Pub）', async () => {
+  it('identity 只有两键（阶段 17 补做：别名已收口）', async () => {
     const iframe = mountShare();
     await waitFor(() => expect(iframe.contentWindow).not.toBeNull());
 
@@ -215,13 +215,12 @@ describe('StudioEmbed —— share 模式的 init 载荷', () => {
     const identity = call.message.payload.identity;
 
     expect(identity).toBeTruthy();
-    for (const key of ['privHex', 'pubkey', 'ed25519Priv', 'ed25519Pub']) {
+    // 只发 ed25519*：多一个键就说明别名又长回来了
+    expect(Object.keys(identity ?? {}).sort()).toEqual(['ed25519Priv', 'ed25519Pub']);
+    for (const key of ['ed25519Priv', 'ed25519Pub'] as const) {
       expect(typeof identity?.[key]).toBe('string');
       expect(identity?.[key]).toMatch(/[0-9a-f]{32,}/i);
     }
-    // 两对同值（阶段 10 的小应用认前一对，任务书写的是后一对）
-    expect(identity?.ed25519Priv).toBe(identity?.privHex);
-    expect(identity?.ed25519Pub).toBe(identity?.pubkey);
   });
 
   it('传出去的 bytes 是副本：与 thumbs.get 交出的 ArrayBuffer 不是同一个对象', async () => {

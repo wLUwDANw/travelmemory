@@ -45,7 +45,11 @@ NOT RUN / 未实测（真高德底图、真机 MediaRecorder、真实 EXIF 点�
 | [stage13-code-audit.md](./stage13-code-audit.md) | 阶段 13 代码审计清单 | 已验证 | 18 条极低 / 8 条中 / 7 条高，归档可查 |
 | [stage14-e2e-and-light-playstage.md](./stage14-e2e-and-light-playstage.md) | 阶段 14：端到端验证 + 浅色播放页 + 省界轮廓 | 未验证 | W14-3 真实 EXIF 点选、W14-5 市级边界 NOT RUN |
 | [stage15-p1-fix-receive-library.md](./stage15-p1-fix-receive-library.md) | 阶段 15：P1 修复 + 技术卫生 + 接收端 + 记忆库分类 | 未验证 | 886/984 条测试全绿；导回日期/坐标 P1 留到阶段 16 |
-| [stage16-gate-and-truth.md](./stage16-gate-and-truth.md) | 阶段 16：门禁与真相（CI + 清理 + 收敛） | 未验证 | 643/954 全绿；ruff/mypy/边界/索引/生成物全绿；Actions 首跑待推送；地图加载器合并留到阶段 17 |
+| [stage16-gate-and-truth.md](./stage16-gate-and-truth.md) | 阶段 16：门禁与真相（CI + 清理 + 收敛） | 未验证 | **当时** 643/954 全绿；当前总数见阶段 19（651/1075）；C 成员说明已归档 |
+| [stage17-contract-and-loader.md](./stage17-contract-and-loader.md) | 阶段 17：契约与加载器收口（契约单源 + 加载策略） | 未验证 | 通用宿主 / 身份两键 / 协议 2 / harness 均已补；当前 1075 / 651 全绿；CI 未推送（组长操作） |
+| [stage18-dual-mode-editor-and-image-export.md](./stage18-dual-mode-editor-and-image-export.md) | 阶段 18：轨迹演示双模式编辑 + 导览图导出 | 未验证 | 当前 1075 全绿（track-studio 177→251）；导回缩略图、带缩略图 PNG、真实 WebM 已补；触摸拖动仍待人工 |
+| [stage19-polish-and-truth.md](./stage19-polish-and-truth.md) | 阶段 19：收口与真相（验证区 / 计数 / 导回时间） | 未验证 | 1075 / 651 全绿；P19-1~3 已验证、P19-4 判断不改；CI 首跑待组长推送 |
+| [stage20-embed-unification.md](./stage20-embed-unification.md) | 阶段 20：嵌入版与独立版收口（同一套编辑器 / 返回规范 / 站点照片钉） | 未验证 | 1095 / 651 全绿；CDP 两套截图见 evidence；真实照片全链路与触摸拖动仍待人工 |
 
 ## 每份文档固定包含
 

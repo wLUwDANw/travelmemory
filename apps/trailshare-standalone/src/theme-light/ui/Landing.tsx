@@ -32,6 +32,13 @@ export interface LandingProps {
   onPickLibrary: () => void;
   /** W12-5：用户选了一个 `.trailshare` 文件（发件箱方向）。 */
   onReceiveFile: (file: File) => void;
+  /**
+   * 关闭这一层（阶段 20）。嵌入时是"回主应用"，独立时是清空重来。
+   *
+   * 首页也要有出口：嵌入层是全屏 iframe，用户在这里找不到返回，
+   * 只能去点宿主右上角那个 X —— 而那个 X 在别的页面含义不同。
+   */
+  onClose: () => void;
 }
 
 /** 只认 `.trailshare`（以及裸 JSON，方便用户从聊天工具里改名/直传的文件）。 */
@@ -80,13 +87,20 @@ export function Landing(props: LandingProps): JSX.Element {
 
   return (
     <div className="landing">
+      {/* 首页的返回（阶段 20）：固定在内容之前，视觉上落在左上。
+          独立打开时它是"清空重来"，所以文案按场景分。 */}
+      <button type="button" className="btn btn-ghost landing-back" onClick={props.onClose}>
+        ← {props.embedded ? '返回主应用' : '重新开始'}
+      </button>
       <header className="landing-head">
         <div className="brand">TRAILSHARE</div>
         <h1>把一段旅程封成一枚信物，只给指定的人看</h1>
         <p className="lead">
           选几张照片、写下日期与地点，这里会生成一个 <code>.trailshare</code> 文件：
-          内容加密，只有你填的收件人（和你自己）能打开。没有账号、没有服务器，
-          关掉页面数据就没了。
+          内容加密，只有你填的收件人（和你自己）能打开。
+          {props.embedded
+            ? '照片由主应用传入，本页面不保存、不上传；关掉这一层就清空。'
+            : '没有账号、没有服务器，关掉页面数据就没了。'}
         </p>
       </header>
 

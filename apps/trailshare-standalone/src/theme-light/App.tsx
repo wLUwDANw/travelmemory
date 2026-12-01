@@ -23,7 +23,7 @@ import {
   type SystemPhoto,
 } from '@travelmemory/photo-source';
 
-import { initBridge, isEmbedded, parseBridgePhotos, sendToParent } from './bridge';
+import { initBridge, isEmbedded, parseBridgePhotos, requestClose, sendToParent } from './bridge';
 import {
   emptyDraft,
   todayIso,
@@ -552,6 +552,9 @@ function ThemeLightApp({ entry }: AppProps): JSX.Element {
   }, [buildBundle]);
 
   const handleClose = useCallback(() => {
+    // 阶段 20：嵌入时请宿主关掉这一层 —— iframe 卸载会连同私钥、照片、已生成的包
+    // 一起销毁，比我们逐项置空更彻底（也更符合"点返回就是回到主应用"的预期）。
+    if (requestClose()) return;
     // D7：清引用（不承诺密码学擦除）。照片字节、草稿、已生成的包一起丢掉。
     setDraft(emptyDraft());
     setPacked(null);
@@ -792,6 +795,7 @@ function ThemeLightApp({ entry }: AppProps): JSX.Element {
         onDownloadShare={handleDownloadShare}
         onDownloadJourney={handleDownloadJourney}
         onImportToMain={handleImportToMain}
+        onBackToEdit={() => setMode('edit')}
         onClose={handleClose}
       />
     );
@@ -809,6 +813,7 @@ function ThemeLightApp({ entry }: AppProps): JSX.Element {
       onPickSystem={() => void handleLandingPick('system')}
       onPickLibrary={() => void handleLandingPick('library')}
       onReceiveFile={(file) => void handleReceiveFile(file)}
+      onClose={handleClose}
     />
   );
 }

@@ -67,11 +67,42 @@ export function resetAmapLoaderForTest(): void {
   loading = null;
 }
 
+/** 失败策略：主应用要把错误抛给 UI；独立应用通常降级成格网。 */
+export type LoadFailureMode = 'throw' | 'null';
+
+export interface LoadAmapPolicyOptions extends LoadAmapOptions {
+  /** `throw`（默认）= 原样抛出；`null` = 吞掉错误并返回 null。 */
+  failure?: LoadFailureMode;
+}
+
+/**
+ * 带策略的加载入口（阶段 17：把三个宿主的 load 包装收成一处）。
+ *
+ * 机制仍然走 `loadAmapScript`；这里只决定"失败怎么表达"。策略值由宿主显式传入，
+ * 不在共享层猜 —— 主应用 15s + 抛错、Track Studio 8s + null，都是产品选择。
+ */
+export function loadAmap<T extends AmapNamespaceLike = AmapNamespaceLike>(
+  options: LoadAmapPolicyOptions & { failure?: 'throw' },
+): Promise<T>;
+export function loadAmap<T extends AmapNamespaceLike = AmapNamespaceLike>(
+  options: LoadAmapPolicyOptions & { failure: 'null' },
+): Promise<T | null>;
+export async function loadAmap<T extends AmapNamespaceLike = AmapNamespaceLike>(
+  options: LoadAmapPolicyOptions,
+): Promise<T | null> {
+  try {
+    return await loadAmapScript<T>(options);
+  } catch (error) {
+    if (options.failure === 'null') return null;
+    throw error;
+  }
+}
+
 /**
  * 加载高德 JS API 并返回 `window.AMap`。
  *
- * 统一契约：**失败一律 reject**。需要降级的宿主自己 `.catch(() => null)`，
- * 这样错误原因不会被吞掉，也便于写测试。
+ * 统一契约：**失败一律 reject**。需要降级的宿主用 `loadAmap({ failure: 'null' })`，
+ * 或在调用点 `.catch(() => null)`；错误原因不会被无声吞掉，也便于写测试。
  *
  * @throws 无 window/document、key 为空、脚本超时、`window.AMap` 未定义、脚本 onerror
  */
@@ -97,19 +128,31 @@ export function loadAmapScript<T extends AmapNamespaceLike = AmapNamespaceLike>(
   loading = new Promise<unknown>((resolve, reject) => {
     let settled = false;
     let timer = 0;
+    /** 这次尝试对应的 script。失败时**必须**移除它，否则下次会复用一个
+     *  onload 已经触发过的标签，事件不会再响，只能干等到超时。 */
+    let script: HTMLScriptElement | null = null;
 
     const finish = (failure: Error | null): void => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      if (script) {
+        // 回调只服务这一次尝试：留着它们会在下一次重试里被旧状态误触发
+        script.onload = null;
+        script.onerror = null;
+      }
       // 无论成败都释放去重锁，让下一次调用有机会重试
       loading = null;
       if (failure) {
+        script?.remove();
         reject(failure);
         return;
       }
       const namespace = g.AMap;
       if (!namespace) {
+        // onload 触发 ≠ SDK 可用（key 无效、脚本被拦截都会走到这里）。
+        // 移除标签是**重试能否成功**的关键，见本段开头的注释。
+        script?.remove();
         reject(new Error('高德脚本已加载但 window.AMap 未定义 —— key 可能无效'));
         return;
       }
@@ -129,7 +172,7 @@ export function loadAmapScript<T extends AmapNamespaceLike = AmapNamespaceLike>(
 
     // 上一次超时留下的 script 可能还在路上：复用它，不要再插一个
     const existing = document.querySelector<HTMLScriptElement>(`script[${SCRIPT_FLAG}]`);
-    const script = existing ?? document.createElement('script');
+    script = existing ?? document.createElement('script');
 
     timer = window.setTimeout(() => {
       // 超时那一刻脚本可能刚好执行完，先给一次机会
@@ -137,16 +180,11 @@ export function loadAmapScript<T extends AmapNamespaceLike = AmapNamespaceLike>(
         finish(null);
         return;
       }
-      // 移除死标签：否则下次会复用一个 onload 已经不会触发的 script，永久卡到超时
-      script.remove();
       finish(new Error(`高德地图脚本加载超时（${timeoutMs}ms）—— 检查网络或 key 的 referer 白名单`));
     }, timeoutMs);
 
     script.onload = () => finish(null);
-    script.onerror = () => {
-      script.remove();
-      finish(new Error('高德地图脚本加载失败 —— 检查网络连接'));
-    };
+    script.onerror = () => finish(new Error('高德地图脚本加载失败 —— 检查网络连接'));
 
     if (!existing) {
       script.src = `${SCRIPT_URL}${encodeURIComponent(key)}`;

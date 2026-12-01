@@ -21,18 +21,18 @@ import { FALLBACK_THUMBNAIL_DATA_URL, type SystemPhoto } from '@travelmemory/pho
 
 import { PARENT_ORIGIN } from '../csp';
 import { secretHexValues } from '../core/identity';
+import {
+  PROTOCOL_VERSION,
+  containsSecretPayload as containsSharedSecretPayload,
+  parseBridgePhotos as parseContractBridgePhotos,
+  type BridgeInitPayload,
+} from '@travelmemory/module-contract';
 
 // 单一来源：CSP 的 frame-ancestors 与这里的 targetOrigin 必须是同一个域名，
 // 否则"允许被谁嵌入"和"只给谁发消息"会打架。
 export { PARENT_ORIGIN };
 
 /** 消息类型（§9.2）。父 → 子只有两种。 */
-export interface BridgeInitPayload {
-  identity?: unknown;
-  photos?: unknown;
-  trips?: unknown;
-}
-
 export interface BridgeHandlers {
   onInit: (payload: BridgeInitPayload) => void;
   onPhotosUpdate: (photos: SystemPhoto[]) => void;
@@ -122,43 +122,15 @@ export function targetOrigin(): string {
   return isLoopbackOrigin(origin) ? origin : PARENT_ORIGIN;
 }
 
-/** 把父窗口传来的 `unknown` 数组洗成 `SystemPhoto[]`。非法元素静默丢弃。 */
+/**
+ * 把父窗口传来的 `unknown` 数组洗成 `SystemPhoto[]`。非法元素静默丢弃。
+ *
+ * 解析规则（缺 id/name 补默认、缩略图兜底、lat/lng 必须是有限数）在
+ * `@travelmemory/module-contract`：两个小应用原来各写一份逐字相同的实现，
+ * 改一份漏另一份就会出现"在轨迹演示能看、在分享里看不到"。这里只传本应用的兜底图。
+ */
 export function parseBridgePhotos(raw: unknown): SystemPhoto[] {
-  if (!Array.isArray(raw)) return [];
-  const out: SystemPhoto[] = [];
-  raw.forEach((item, index) => {
-    if (!item || typeof item !== 'object') return;
-    const record = item as Record<string, unknown>;
-    const bytes = toArrayBuffer(record.bytes);
-    if (!bytes) return;
-    const thumbnail =
-      typeof record.thumbnailDataUrl === 'string' && record.thumbnailDataUrl.startsWith('data:')
-        ? record.thumbnailDataUrl
-        : FALLBACK_THUMBNAIL_DATA_URL;
-    const photo: SystemPhoto = {
-      id: typeof record.id === 'string' && record.id.length > 0 ? record.id : `p_bridge${index}`,
-      bytes,
-      name: typeof record.name === 'string' && record.name.length > 0 ? record.name : `照片${index + 1}`,
-      thumbnailDataUrl: thumbnail,
-    };
-    if (typeof record.takenAt === 'string') photo.takenAt = record.takenAt;
-    if (typeof record.lat === 'number' && Number.isFinite(record.lat)) photo.lat = record.lat;
-    if (typeof record.lng === 'number' && Number.isFinite(record.lng)) photo.lng = record.lng;
-    out.push(photo);
-  });
-  return out;
-}
-
-/** 接受 `ArrayBuffer` 与视图（某些环境把 transfer 后的东西交回成视图）。 */
-function toArrayBuffer(value: unknown): ArrayBuffer | null {
-  if (value instanceof ArrayBuffer) return value;
-  if (ArrayBuffer.isView(value)) {
-    const view = value as ArrayBufferView;
-    return view.buffer instanceof ArrayBuffer
-      ? view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)
-      : null;
-  }
-  return null;
+  return parseContractBridgePhotos(raw, FALLBACK_THUMBNAIL_DATA_URL) as SystemPhoto[];
 }
 
 /**
@@ -178,8 +150,22 @@ export function initBridge(handlers: BridgeHandlers): () => void {
     if (!origins.includes(event.origin)) return;
     const data: unknown = event.data;
     if (!data || typeof data !== 'object') return;
-    const message = data as { type?: unknown; payload?: unknown; photos?: unknown };
+    const message = data as {
+      type?: unknown;
+      payload?: unknown;
+      photos?: unknown;
+      protocol?: unknown;
+    };
     if (message.type === 'init') {
+      // 阶段 17 补做：**先比版本，再解析载荷**。版本不对就一个字节都不注入 ——
+      // 否则会拿一份不知道哪一版的数据去签名，出问题要等到导出时才暴露。
+      if (message.protocol !== PROTOCOL_VERSION) {
+        sendToParent({
+          type: 'error',
+          message: `协议版本不匹配（期望 ${PROTOCOL_VERSION}，收到 ${String(message.protocol)}），请升级`,
+        });
+        return;
+      }
       const payload =
         message.payload && typeof message.payload === 'object'
           ? (message.payload as BridgeInitPayload)
@@ -211,18 +197,7 @@ export function initBridge(handlers: BridgeHandlers): () => void {
  * 序列化失败（循环引用）也判为泄漏 —— 宁可丢一条消息，不要把不确定的载荷发出去。
  */
 export function containsSecretPayload(message: unknown): boolean {
-  let text: string;
-  try {
-    text = JSON.stringify(message) ?? '';
-  } catch {
-    return true;
-  }
-  if (text.length === 0) return false;
-  if (/"(privHex|seedHex|seed)"/i.test(text)) return true;
-  const lower = text.toLowerCase();
-  return secretHexValues().some(
-    (secret) => secret.length >= 32 && lower.includes(secret.toLowerCase()),
-  );
+  return containsSharedSecretPayload(message, secretHexValues());
 }
 
 /** 给父窗口发消息。未嵌入时静默丢弃（调用方不必到处判 `isEmbedded`）。 */
@@ -241,4 +216,17 @@ export function sendToParent(message: unknown, transfer?: Transferable[]): void 
   } catch {
     // 父窗口可能已经消失（iframe 被移除），忽略
   }
+}
+
+/**
+ * 请求宿主关掉这一层（阶段 20 / 协议 3）。
+ *
+ * 只在嵌入时发出；独立打开时 `sendToParent` 自己会短路，调用方不需要判断。
+ * **返回值表示"已经在请了"**：调用方据此决定要不要同时做本地清理 ——
+ * 嵌入时不做（宿主卸载 iframe 会连同内存一起销毁），独立时要清。
+ */
+export function requestClose(): boolean {
+  if (typeof window === 'undefined' || !isEmbedded()) return false;
+  sendToParent({ type: 'request-close' });
+  return true;
 }

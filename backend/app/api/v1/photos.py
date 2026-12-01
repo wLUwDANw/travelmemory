@@ -63,10 +63,15 @@ from app.schemas.trip import (
     ImportPhotosResult,
     PhotoListItem,
     PhotoLocationUpdate,
+    PhotoTimeUpdate,
     iso_or_none,
 )
 from app.services.photo_import import import_photo_batch
-from app.services.photo_library import list_user_photos, update_photo_location
+from app.services.photo_library import (
+    list_user_photos,
+    update_photo_location,
+    update_photo_time,
+)
 from app.services.trip_service import semantic_tag_for_photo
 from app.services.user_service import get_or_create_demo_user
 
@@ -251,6 +256,50 @@ async def patch_photo_location(photo_id: str, body: dict) -> PhotoListItem:
         user = await get_or_create_demo_user(session)
         photo = await update_photo_location(
             session, user_id=user.id, photo_id=pid, lat=payload.lat, lng=payload.lng
+        )
+        if photo is None:
+            raise HTTPException(status_code=404, detail="照片不存在")
+        await session.commit()
+
+    return _to_list_item(photo)
+
+
+@router.patch(
+    "/{photo_id}/time",
+    summary="给照片补拍摄时间（导回 journey 包时用）",
+    response_model=PhotoListItem,
+)
+async def patch_photo_time(photo_id: str, body: dict) -> PhotoListItem:
+    """把 journey 包里的 `photos[].takenAt` 写回这张照片。
+
+    ## 为什么与 `/location` 一样用 `dict` + `model_validate`
+
+    同上：让 422 的 detail 是一句中文，而不是 Pydantic 的字段路径数组。
+
+    ## 为什么两个时间列由后端推导，而不是让客户端传
+
+    `taken_at` 是时刻、`taken_at_local` 是墙钟 —— 两者必须自洽，
+    交给客户端填就可能出现"UTC 是 01:00、墙钟是 03:00"这种无法解释的组合。
+    推导规则写在 `services/photo_library.update_photo_time` 的 docstring 里。
+    """
+    ensure_flag("photo_import")
+
+    try:
+        payload = PhotoTimeUpdate.model_validate(body)
+    except ValidationError as exc:
+        errors = exc.errors()
+        message = errors[0]["msg"] if errors else "不是合法的时间"
+        raise HTTPException(status_code=422, detail=f"拍摄时间不合法：{message}") from exc
+
+    try:
+        pid = uuid.UUID(photo_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="照片不存在") from exc
+
+    async with SessionFactory() as session:
+        user = await get_or_create_demo_user(session)
+        photo = await update_photo_time(
+            session, user_id=user.id, photo_id=pid, taken_at=payload.taken_at
         )
         if photo is None:
             raise HTTPException(status_code=404, detail="照片不存在")

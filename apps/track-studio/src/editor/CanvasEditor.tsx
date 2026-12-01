@@ -1,0 +1,449 @@
+/** 自由画布编辑器（阶段 18 / W18-3）。
+ *
+ * ## 它和列表编辑器是同一个组件的两种皮肤
+ *
+ * 两者都只读 `draft`、都只通过 `onCommit(next)` 写回，**没有自己的副本**。
+ * 所以"画布拖一下，列表立刻变"不需要任何同步代码 —— 它们读的是同一份 state。
+ *
+ * ## 为什么站点标记是 DOM，不是画在 canvas 上
+ *
+ * 画在 canvas 上要自己做命中测试、焦点管理、键盘可达，还要在每帧重画文字。
+ * DOM 标记直接拿到按钮语义（Tab / Enter / aria-label），拖动也用 pointer 事件，
+ * 代价只是要自己算屏幕坐标 —— 那部分已经抽成 `canvasGeometry` 的纯函数。
+ *
+ * ## 拖动为什么用 onPreview + onCommit 两个回调
+ *
+ * 一次拖动会触发几十次 pointermove。每次都压历史栈的话，撤一次只退一个像素。
+ * 拖动中走 `onPreview`（只改现状），松手走 `onCommit`（压一次历史）。
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { TRANSPORT_MODES, TRANSPORT_STYLE, analyticProjection } from '@travelmemory/trail';
+
+import {
+  addStopAt,
+  applyStopMove,
+  removeStop,
+  resetStopLocation,
+  setTransport,
+  stopCoordinate,
+  type EditableJourney,
+  type EditableStop,
+} from '../core/editorModel';
+import { screenToWgs84, stopToScreen, viewForStops } from './canvasGeometry';
+import { createGridMap, type GridMapController } from '../map/gridMap';
+import './editor.css';
+import type { Projection } from '@travelmemory/trail';
+
+export interface CanvasEditorProps {
+  draft: EditableJourney;
+  /** 拖动中：只改现状，不压历史。 */
+  onPreview: (next: EditableJourney) => void;
+  /** 松手 / 点击 / 删除：压一次历史。`before` 存在时表示"这次是拖动的收尾"。 */
+  onCommit: (next: EditableJourney, before?: EditableJourney) => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onOpenList: () => void;
+  onPlay: () => void;
+  onBack: () => void;
+  skippedCount: number;
+  /**
+   * 底图配色。深色独立版不传（默认 dark）；浅色嵌入版传 `'light'`。
+   *
+   * 为什么是 prop 而不是读 CSS：canvas 的颜色取不到 CSS 变量，
+   * 靠"探测最近的 .theme-light 祖先"会让画布与按钮在两套主题里各错一次。
+   */
+  tone?: 'dark' | 'light';
+  /** 加照片（`input[type=file]` 由调用方提供，组件只负责按钮）。不传则不显示。 */
+  onAddPhotos?: () => void;
+  /** 顶部一行状态说明（"正在接收主应用的照片…"这类）。 */
+  notice?: string;
+  /**
+   * 有照片缺坐标时的批量补点入口。
+   *
+   * 不传就不显示 —— 深色独立版靠画布拖动定位，没有这个页面；
+   * 浅色嵌入版有（`LocationEditor` 能地图点选，比拖站点精确）。
+   */
+  onFixLocations?: () => void;
+}
+
+/** 视口尺寸兜底：jsdom 里 `clientWidth` 恒为 0，没有它站点会全叠在 (0,0)。 */
+const FALLBACK_SIZE = { width: 1280, height: 800 };
+
+export function CanvasEditor({
+  draft,
+  onPreview,
+  onCommit,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo,
+  onOpenList,
+  onPlay,
+  onBack,
+  skippedCount,
+  tone = 'dark',
+  onAddPhotos,
+  notice,
+  onFixLocations,
+}: CanvasEditorProps): JSX.Element {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const controllerRef = useRef<GridMapController | null>(null);
+  /** 拖动/点击时要读"最新草稿"，但 effect 里拿到的是闭包快照 —— 用 ref 兜住。 */
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const dragRef = useRef<{ id: string; moved: boolean } | null>(null);
+  /**
+   * 拖动中最后一次预览的草稿。
+   *
+   * 不能松手时直接读 `draftRef.current`：pointermove 与 pointerup 可能落在**同一批**
+   * React 更新里，此时父组件的重渲染还没发生，`draftRef` 仍是拖动前那份 ——
+   * 用它 commit 会把整次拖动抹掉（第一次实现就踩了这个坑）。
+   */
+  const previewRef = useRef<EditableJourney | null>(null);
+  /** 按下那一刻的草稿：松手时作为历史的"前一份"（见 `commitFrom`）。 */
+  const dragStartRef = useRef<EditableJourney | null>(null);
+  const [view, setView] = useState<{ lng: number; lat: number; zoom: number }>(() => {
+    const initial = viewForStops(placedPoints(draft));
+    return { ...initial.center, zoom: initial.zoom };
+  });
+  const [size, setSize] = useState(FALLBACK_SIZE);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  /**
+   * 是否已经按"有站点"的包围盒调过视野。
+   *
+   * 嵌入版的真实时序是：组件先挂载（草稿还是空的，视野落在中国全域），
+   * 几百毫秒后主应用的照片才通过桥进来。不补这一步的话，站点会落在屏幕外
+   * （实测：三张照片进来后乌镇被挤到右下角边缘）—— 用户看到的是"一片空白地图"。
+   *
+   * 只自动做**一次**：之后用户自己平移/缩放过的视野不能被下一张照片拽回去。
+   */
+  const fittedRef = useRef(false);
+
+  /* ── 建图（只建一次） ─────────────────────────────────────── */
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    // 初始视野必须用**真实视口**算：用兜底 1280×800 算出来的 zoom 在窄窗口里
+    // 会把站点推到屏幕外（headless 746×377 实测：第一个站点落在 x=903）。
+    const rect = host.getBoundingClientRect();
+    const initial = viewForStops(placedPoints(draftRef.current), {
+      width: Math.round(rect.width) || FALLBACK_SIZE.width,
+      height: Math.round(rect.height) || FALLBACK_SIZE.height,
+    });
+    setView({ ...initial.center, zoom: initial.zoom });
+    const controller = createGridMap(host, {
+      center: initial.center,
+      zoom: initial.zoom,
+      // 编辑平面用 WGS84：省界会被换成 WGS84 再画，于是"屏幕点 → 坐标"不需要 GCJ 偏移
+      coordinateSystem: 'wgs84',
+      interactive: true,
+      paintGrid: true,
+      outline: true,
+      palette: tone,
+      onViewChange: (next) => setView(next),
+    });
+    controllerRef.current = controller;
+    if (placedPoints(draftRef.current).length > 0) fittedRef.current = true;
+    controller.onClick((lng, lat) => {
+      const next = addStopAt(draftRef.current, lat, lng);
+      const added = next.stops[next.stops.length - 1];
+      setSelectedId(added ? added.id : null);
+      onCommit(next);
+    });
+    return () => {
+      controller.destroy();
+      controllerRef.current = null;
+    };
+    // 只建一次：`onCommit` 用 ref 语义（上面的 draftRef）避免重建整张图
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ── 尺寸（窗口拉伸 / 手机旋转后标记要重算） ─────────────── */
+  useEffect(() => {
+    const measure = (): void => {
+      const host = hostRef.current;
+      if (!host) return;
+      // `getBoundingClientRect` 比 `clientWidth` 更可靠：绝对定位的容器的
+      // `clientWidth` 在布局完成前会是 0，而 rect 至少给出实际盒模型。
+      const rect = host.getBoundingClientRect();
+      const width = Math.round(rect.width) || host.clientWidth || FALLBACK_SIZE.width;
+      const height = Math.round(rect.height) || host.clientHeight || FALLBACK_SIZE.height;
+      setSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+    };
+    // 首帧布局可能还没稳定（绝对定位 + flex），下一帧再量一次
+    measure();
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(measure) : 0;
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (observer && hostRef.current) observer.observe(hostRef.current);
+    window.addEventListener('resize', measure);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
+  const proj: Projection = analyticProjection(view, view.zoom, size.width, size.height);
+
+  const handlePointerMove = useCallback(
+    (stop: EditableStop, clientX: number, clientY: number): void => {
+      const host = hostRef.current;
+      if (!host) return;
+      const rect = host.getBoundingClientRect();
+      const point = screenToWgs84(proj, clientX - rect.left, clientY - rect.top);
+      dragRef.current = { id: stop.id, moved: true };
+      const next = applyStopMove(draftRef.current, stop.id, point.lat, point.lng);
+      previewRef.current = next;
+      onPreview(next);
+    },
+    [onPreview, proj],
+  );
+
+  const endDrag = useCallback((): void => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    const previewed = previewRef.current;
+    const start = dragStartRef.current;
+    previewRef.current = null;
+    dragStartRef.current = null;
+    if (!drag?.moved) return;
+    onCommit(previewed ?? draftRef.current, start ?? undefined);
+  }, [onCommit]);
+
+  /**
+   * 把视野装进站点包围盒（只做一次）。
+   *
+   * **必须读真实 rect**，不能用 `size` state：那个 state 在首次渲染还是兜底 1280×800，
+   * 拿它反解出来的 zoom 会偏小、站点落在框外（实测第三个站被挤出视口，
+   * 画面上只剩两个钉子）。`size` 只作为"测量完成"的触发信号。
+   */
+  useEffect(() => {
+    if (fittedRef.current) return;
+    const points = placedPoints(draftRef.current);
+    if (points.length === 0) return;
+    const controller = controllerRef.current;
+    const host = hostRef.current;
+    if (!controller || !host) return;
+    const rect = host.getBoundingClientRect();
+    const next = viewForStops(points, {
+      width: Math.round(rect.width) || FALLBACK_SIZE.width,
+      height: Math.round(rect.height) || FALLBACK_SIZE.height,
+    });
+    controller.setCenter(next.center.lng, next.center.lat);
+    controller.setZoom(next.zoom);
+    fittedRef.current = true;
+  }, [draft, size]);
+
+  const selected = draft.stops.find((stop) => stop.id === selectedId) ?? null;
+  const placed = draft.stops.filter((stop) => stopCoordinate(stop) !== null);
+
+  return (
+    <div className="canvas-editor">
+      <header className="editor-toolbar">
+        <button type="button" className="btn btn-ghost" onClick={onBack}>
+          ← 返回
+        </button>
+        <div className="editor-title">
+          {draft.title} · {draft.stops.length} 站 / {placed.length} 个有位置
+        </div>
+        <div className="editor-actions">
+          <button type="button" className="btn btn-ghost" onClick={onUndo} disabled={!canUndo}>
+            撤销
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={onRedo} disabled={!canRedo}>
+            重做
+          </button>
+          <button type="button" className="btn" onClick={onOpenList} data-view-switch="list">
+            文字版
+          </button>
+          {onFixLocations && skippedCount > 0 && (
+            <button
+              type="button"
+              className="btn"
+              onClick={onFixLocations}
+              data-action="fix-locations"
+            >
+              补坐标 {skippedCount}
+            </button>
+          )}
+          {onAddPhotos && (
+            <button type="button" className="btn" onClick={onAddPhotos} data-action="add-photos">
+              ＋ 照片
+            </button>
+          )}
+          <button type="button" className="btn btn-primary" onClick={onPlay}>
+            播放轨迹
+          </button>
+        </div>
+      </header>
+
+      {notice ? <p className="editor-hint">{notice}</p> : null}
+      <p className="editor-hint">
+        在画布上点一下放一个新站；拖动站点改位置；点站点可改交通方式或删除。
+        {skippedCount > 0 && ` 还有 ${skippedCount} 张照片没有坐标，播放时会跳过。`}
+      </p>
+
+      <div className="canvas-stage">
+        <div
+          ref={hostRef}
+          className="canvas-map"
+          data-testid="canvas-map"
+          data-size={`${size.width}x${size.height}`}
+        />
+
+        <svg className="canvas-lines" width={size.width} height={size.height} aria-hidden="true">
+          {placed.map((stop, index) => {
+            const next = placed[index + 1];
+            if (!next) return null;
+            const a = stopCoordinate(stop);
+            const b = stopCoordinate(next);
+            if (!a || !b) return null;
+            const from = stopToScreen(a.lng, a.lat, proj);
+            const to = stopToScreen(b.lng, b.lat, proj);
+            const style = TRANSPORT_STYLE[stop.transportToNext];
+            return (
+              <line
+                key={`${stop.id}-line`}
+                x1={from.x}
+                y1={from.y}
+                x2={to.x}
+                y2={to.y}
+                stroke={style.color}
+                strokeWidth={1.6}
+                strokeDasharray={style.dash.length > 0 ? style.dash.join(' ') : undefined}
+                opacity={0.85}
+              />
+            );
+          })}
+        </svg>
+
+        {draft.stops.map((stop, index) => {
+          const point = stopCoordinate(stop);
+          if (!point) return null;
+          const screen = stopToScreen(point.lng, point.lat, proj);
+          const active = stop.id === selectedId;
+          // 站点钉子的封面：这一站第一张有缩略图的照片。
+          // 有图就用图（一眼看出是哪儿），没图才退回序号圆点。
+          const cover = stop.photos.find((photo) => photo.thumbnailDataUrl)?.thumbnailDataUrl;
+          return (
+            <button
+              key={stop.id}
+              type="button"
+              className={`stop-marker${active ? ' stop-marker--active' : ''}`}
+              style={{ left: screen.x, top: screen.y }}
+              aria-label={`站点 ${stop.name}`}
+              aria-pressed={active}
+              onPointerDown={(event) => {
+                event.stopPropagation();
+                try {
+                  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+                } catch {
+                  // jsdom 没有指针捕获：拖动逻辑不依赖它，忽略即可
+                }
+                dragRef.current = { id: stop.id, moved: false };
+                dragStartRef.current = draftRef.current;
+                setSelectedId(stop.id);
+              }}
+              onPointerMove={(event) => {
+                if (dragRef.current?.id !== stop.id) return;
+                handlePointerMove(stop, event.clientX, event.clientY);
+              }}
+              onPointerUp={(event) => {
+                event.stopPropagation();
+                endDrag();
+              }}
+              onPointerCancel={endDrag}
+            >
+              {cover ? (
+                <span className="stop-thumb">
+                  <img src={cover} alt="" />
+                  <span className="stop-thumb-index">{index + 1}</span>
+                </span>
+              ) : (
+                <span className="stop-index">{index + 1}</span>
+              )}
+              <span className="stop-name">{stop.name}</span>
+            </button>
+          );
+        })}
+
+        {/* 空态：画布是空的，用户不知道该点哪里。给"放站"和"加照片"两条明确的路。
+            不遮挡交互 —— 它只在零站点时出现，此时本来也没有可点的东西。 */}
+        {draft.stops.length === 0 && (
+          <div className="canvas-empty">
+            <p className="canvas-empty-title">这张旅程还是空的</p>
+            <p>在画布上点一下，就放下第一个站；也可以先导入照片，按拍摄时间自动排成轨迹。</p>
+            {onAddPhotos && (
+              <button type="button" className="btn btn-primary" onClick={onAddPhotos}>
+                选择照片
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {selected && (
+        <div className="canvas-inspector">
+          <strong>{selected.name}</strong>
+          <label className="editor-transport">
+            <span>到下一站</span>
+            <select
+              className="transport-select"
+              aria-label="选中站点的交通方式"
+              value={selected.transportToNext}
+              onChange={(event) =>
+                onCommit(
+                  setTransport(
+                    draft,
+                    selected.id,
+                    event.target.value as (typeof TRANSPORT_MODES)[number],
+                  ),
+                )
+              }
+            >
+              {TRANSPORT_MODES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {TRANSPORT_STYLE[mode].label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={selected.manualLat === undefined}
+            onClick={() => onCommit(resetStopLocation(draft, selected.id))}
+          >
+            恢复自动位置
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              onCommit(removeStop(draft, selected.id));
+              setSelectedId(null);
+            }}
+          >
+            删除这一站
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 取有坐标的站点，交给 `viewForStops` 算初始视野。 */
+function placedPoints(draft: EditableJourney): Array<{ lng: number; lat: number }> {
+  const points: Array<{ lng: number; lat: number }> = [];
+  for (const stop of draft.stops) {
+    const point = stopCoordinate(stop);
+    if (point) points.push(point);
+  }
+  return points;
+}

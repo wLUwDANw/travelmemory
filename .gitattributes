@@ -1,0 +1,16 @@
+# 阶段 17：源码统一 LF，避免 Windows 检出 CRLF 后
+# 「读源码做字符串断言」的测试在不同机器上结果不同。
+# .bat 保持 CRLF（cmd.exe 对 LF 的兼容性不值得赌）。
+* text=auto
+*.ts text eol=lf
+*.tsx text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.bat text eol=crlf

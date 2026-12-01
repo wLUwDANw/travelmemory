@@ -48,7 +48,7 @@ import {
 
 import type { PhotoListItem } from '../../services/api/photos';
 import type { TripView } from '../../services/api/trips';
-import type { StudioMode } from '../../services/studio-bridge/types';
+import type { ModuleId } from '@travelmemory/module-contract';
 import type { UnpackedPlace } from '../../types/share';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -63,6 +63,7 @@ import { ShareDialog, type ShareSection } from './ShareDialog';
 import { TripDrawer } from './TripDrawer';
 import { ReplayStage } from './replay/ReplayStage';
 import {
+  countFuzzyCircles,
   DEFAULT_LAYER_VISIBILITY,
   planMapRender,
   sharePointsFromPlaces,
@@ -106,7 +107,7 @@ export function MapPage({
   /** 正在回放的行程。null = 没开回放层。 */
   const [replayTrip, setReplayTrip] = useState<TripView | null>(null);
   /** 正在嵌入的小应用（阶段 11）。null = 没开。`mode` 决定嵌哪一个。 */
-  const [studio, setStudio] = useState<{ mode: StudioMode; trip?: TripView } | null>(null);
+  const [studio, setStudio] = useState<{ mode: ModuleId; trip?: TripView } | null>(null);
   /** 批量补全照片位置面板（W12-2b）。 */
   const [locationEditorOpen, setLocationEditorOpen] = useState(false);
   const mapRef = useRef<MapHandle | null>(null);
@@ -126,6 +127,8 @@ export function MapPage({
   }, [sharePlaces, trips]);
   // 可见点数 / 已隐藏点数都来自纯逻辑层，UI 不自己数一遍
   const plan = useMemo(() => planMapRender(points, visibility), [points, visibility]);
+  // 模糊圈数量：同样来自纯函数（模糊点走 Circle，不画 Marker，不能用 Marker 数去数）
+  const fuzzyCount = useMemo(() => countFuzzyCircles(plan.items), [plan]);
   const shareCount = useMemo(() => points.filter((p) => p.source === 'share').length, [points]);
   // 照片总数直接数照片库，不再从行程反推 —— 阶段 7 之后照片可以不属于任何行程
   const photoTotal = photos.length;
@@ -256,6 +259,7 @@ export function MapPage({
           size="sm"
           className="justify-start bg-background/90 shadow-md backdrop-blur hover:bg-background"
           onClick={() => setStudio({ mode: 'track' })}
+          title="在主应用内打开轨迹演示：可编辑站点与路线、导出视频或行程图"
         >
           <Clapperboard className="h-4 w-4" />
           轨迹演示
@@ -378,7 +382,8 @@ export function MapPage({
         <div className="flex items-center gap-2 rounded-full border bg-background/85 px-3 py-1.5 text-xs text-muted-foreground shadow-sm backdrop-blur">
           <Route className="h-3 w-3" />
           <span>
-            可见 <span className="font-semibold text-foreground">{plan.items.length}</span> 个点
+            <span className="font-semibold text-foreground">{plan.items.length}</span> 个位置
+            {fuzzyCount > 0 && `，含 ${fuzzyCount} 个模糊圈`}
           </span>
           <span className="text-border">|</span>
           <span>照片 {photoTotal}</span>

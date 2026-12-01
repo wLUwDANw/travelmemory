@@ -38,7 +38,12 @@ let darkFiles: URL[] = [];
 beforeAll(async () => {
   const specifier = ['node', 'fs'].join(':');
   fs = (await import(/* @vite-ignore */ specifier)) as unknown as FsLike;
-  darkFiles = walk(new URL('.', import.meta.url));
+  darkFiles = [
+    ...walk(new URL('.', import.meta.url)),
+    // 从主题目录提出去、但仍属于"独立版零网络"这一承诺下的模块
+    ...walk(new URL('../map/', import.meta.url)),
+    ...walk(new URL('../editor/', import.meta.url)),
+  ];
 });
 
 /** 递归列出目录下的所有文件（测试目录里没有软链，也没有需要忽略的子目录）。 */
@@ -55,6 +60,11 @@ function walk(dir: URL): URL[] {
 /** 读一个相对 `theme-dark/` 的文件。 */
 function readDark(relative: string): string {
   return fs.readFileSync(new URL(relative, new URL('.', import.meta.url)), 'utf8');
+}
+
+/** 读一个相对 `src/` 的文件（阶段 20：格网与编辑器已提到主题目录之外）。 */
+function readSrc(relative: string): string {
+  return fs.readFileSync(new URL(`../${relative}`, new URL('.', import.meta.url)), 'utf8');
 }
 
 describe('theme-dark 的零网络契约', () => {
@@ -77,7 +87,9 @@ describe('theme-dark 的零网络契约', () => {
   });
 
   it('底图控制器是自绘格网，且导出 createGridMap', () => {
-    const grid = readDark('./map/gridMap.ts');
+    // 阶段 20：`gridMap` 被提到 `src/map/`（浅色嵌入版的画布编辑器也要用它），
+    // 但它**仍是零网络实现** —— 这条断言跟着代码走，而不是跟着目录走。
+    const grid = readSrc('map/gridMap.ts');
     expect(grid).toContain('export function createGridMap');
     // W14-5 修正：平面坐标系由调用方声明（补点页 wgs84 / 播放页 gcj02），不再写死。
     // 写死 'wgs84' 正是"省界与轨迹整体错位 500m"的根源。

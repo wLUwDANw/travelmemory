@@ -53,12 +53,17 @@ packages/amap-loader/ 高德 JS API 2.0 加载原语（主应用与小应用共�
 packages/trail/       轨迹回放内核（样条/相机/时钟/投影/渲染器，不含 React）
 packages/journey-transfer/ 旅程包的导入/导出线格式
 packages/photo-source/     照片来源抽象（系统相册 / 文件选择器）
+packages/module-contract/  宿主 ↔ 小应用的消息契约 / 模块清单 / 照片形状（唯一一份）
 backend/              Python 后端
 ```
 
 **依赖方向**：`宿主（frontend / apps/*） → packages/trail → packages/geo`，单向不回头；
 `宿主 → packages/amap-loader` 是另一条并列箭头，**不经过回放内核**（主应用的地图相册
 不是回放，也要加载地图）。内核里出现 React 就说明抽错了层——那是宿主的事。
+
+`packages/module-contract` 是第三条并列箭头，**三侧平级引用**（宿主与两个小应用互相之间
+不 import）。它承载的是"两端必须逐字一致"的东西：消息类型、信封守卫、照片形状、模块清单。
+判断标准是**改坏一处三侧会不会同时红**——会，它就属于这里；不会，说明它是某一边的策略。
 
 阶段 16 起，这条方向由 `tools/check-import-boundaries.mjs` 在 CI 里检查：
 小应用不得 import 主应用、共享包不得 import 任何宿主、跨包 import 必须在 package.json 里声明。

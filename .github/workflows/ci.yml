@@ -72,7 +72,12 @@ jobs:
         run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
       - name: Migrate
         working-directory: backend
-        run: alembic upgrade head
+        run: |
+          # 用 `python -m` 而不是裸 `alembic`：保证用的是刚装依赖的那个解释器，
+          # 也避免 console script 不在 PATH 时得到一句没有上下文的 127。
+          python -V
+          python -c "import alembic, sqlalchemy, asyncpg, pgvector; print('deps ok')"
+          python -m alembic upgrade head
       - name: Pytest
         working-directory: backend
         run: python -m pytest -q --junit-xml=pytest.xml
@@ -98,7 +103,7 @@ jobs:
       - name: Test
         run: npm run test
       - name: Import boundaries
-        run: node tools/check-import-boundaries.mjs
+        run: npm run check:boundaries
 
   docs:
     runs-on: ubuntu-latest

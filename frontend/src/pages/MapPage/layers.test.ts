@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  countFuzzyCircles,
   DEFAULT_LAYER_VISIBILITY,
   isRenderable,
   planMapRender,
@@ -161,5 +162,33 @@ describe('sharePointsFromPlaces：UnpackedPlace → 图层输入', () => {
       ]),
     );
     expect(plan.items.map((i) => i.kind)).toEqual(['circle', 'marker']);
+  });
+});
+
+
+describe('countFuzzyCircles —— 地图计数口径（P19-2）', () => {
+  it('模糊点走 Circle，数量按 radius > 0 数', () => {
+    const plan = planMapRender([
+      { id: 'a', lat: 30.1, lng: 120.1, radius: 1200, source: 'share' },
+      { id: 'b', lat: 30.2, lng: 120.2, radius: 0, source: 'share' },
+      { id: 'c', lat: 30.3, lng: 120.3, source: 'photo' },
+    ]);
+    expect(countFuzzyCircles(plan.items)).toBe(1);
+    // 位置总数仍然是 3：模糊圈是"位置"，不是额外的点
+    expect(plan.items).toHaveLength(3);
+  });
+
+  it('没有模糊点 → 0（文案退回"N 个位置"）', () => {
+    const plan = planMapRender([{ id: 'a', lat: 30.1, lng: 120.1, source: 'photo' }]);
+    expect(countFuzzyCircles(plan.items)).toBe(0);
+  });
+
+  it('被图层开关藏起来的模糊点不计入', () => {
+    const plan = planMapRender(
+      [{ id: 'f', lat: 30.1, lng: 120.1, radius: 800, source: 'friend' }],
+      { share: true, photo: true, friend: false },
+    );
+    expect(plan.items).toHaveLength(0);
+    expect(countFuzzyCircles(plan.items)).toBe(0);
   });
 });

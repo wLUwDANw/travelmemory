@@ -39,6 +39,91 @@
 | 9 轨迹回放 | ✅ 已交付 | — |
 | 10–15 双入口 / 双主题 / 分享链路 | ✅ 已交付（多项待人工验证） | — |
 | 16 门禁与真相 | ✅ 本机验证（CI 首跑待推送） | **0009**（删 `photo.thumb_url`） |
+| 17 契约与加载器收口 | ✅ 本机验证（CI 首跑待推送） | — |
+| 18 双模式编辑 + 导览图 | ✅ 本机验证（真机/离线待人工） | — |
+| 19 收口与真相 | ✅ 本机验证（CI 首跑待推送） | — |
+| 20 嵌入版收口 | ✅ 本机验证（真实照片全链路待人工） | — |
+| 19 收口与真相 | ✅ 本机验证（CI 首跑待推送） | — |
+
+## 阶段 20 要点（嵌入版与独立版收口）
+
+- **编辑器只有一份**：`src/editor/`（ListEditor / CanvasEditor / canvasGeometry / editor.css）；
+  `src/map/`（gridMap 带 `palette` / chinaOutline）。`theme-dark` 与 `theme-light` 只给 `--ed-*` 值
+- 浅色嵌入版 = 草稿驱动：收到 `init` 就 `draftFromSystemPhotos` 直接进地图版，
+  不再有 landing；两视图可切、都有「＋ 照片」
+- **`request-close`** 是子 → 父消息（协议 3）：嵌入时「返回」= 请宿主关这一层；
+  子应用 `window.close()` 对 iframe 无效
+- 隐私文案按 `embedded` 分两套：主应用里**不许**讲"拔网线/零网络"（主应用要连后端与 AI）
+- 站点钉子有缩略图就显示圆图 + 序号角标（`.stop-thumb`），没图退回 `.stop-index`
+- 坑：自动 fitBounds **必须读真实 rect**，不能用 `size` state（首帧是 1280×800 兜底）；
+  `JSON.stringify(new ArrayBuffer(0))` 得到 `{}`，CDP 注入照片要在页面内造字节；
+  `var(--fg)` 在深色主题里从未定义（编辑器样式一直靠继承）
+
+## 阶段 19 要点（收口与真相）
+
+- `VerifyCard`：有 `externalResult` 时不渲染第二个选文件入口；`externalResult` 变化要清 `local`，
+  否则 `local ?? externalResult` 会一直显示上一次的旧结论
+- 地图计数：`countFuzzyCircles(items)` = `kind==='circle' && radius>0`；文案「N 个位置，含 M 个模糊圈」
+- 导回时间：`PATCH /photos/{id}/time` 只收 `taken_at`，后端推导两列（UTC 时刻 / 当地墙钟）；
+  **必须在挂行程之前写**（`trip_item.taken_at` 是快照）
+- 跨时区缺口：journey 包的 `takenAt` 不带原时区，接收方只能退化；要修得改线格式
+- `JourneyImportDeps.thumbs`：导回也要写本机缩略图缓存，否则相册占位图、轨迹演示跳图
+- CDP 证据脚本：`apps/track-studio/scripts/browser-verify.mjs` 的 `harness` / `png-thumbs` / `webm` /
+  `network` / `offline` / `canvas-drag`；证据在 `docs/stages/evidence/`
+- 坑：`data:video/webm;codecs=vp9;base64,` 的 MIME 带分号，base64 前缀正则要用 `^data:[^,]*;base64,`
+
+## 阶段 19 要点（收口与真相）
+
+- `VerifyCard`：有 `externalResult` 时不渲染第二个选文件入口；`externalResult` 变化要清 `local`，
+  否则 `local ?? externalResult` 会一直显示上一次的旧结论
+- 地图计数：`countFuzzyCircles(items)` = `kind==='circle' && radius>0`；文案「N 个位置，含 M 个模糊圈」
+- 导回时间：`PATCH /photos/{id}/time` 只收 `taken_at`，后端推导两列（UTC 时刻 / 当地墙钟）；
+  **必须在挂行程之前写**（`trip_item.taken_at` 是快照）
+- 跨时区缺口：journey 包的 `takenAt` 不带原时区，接收方只能退化；要修得改线格式
+- `JourneyImportDeps.thumbs`：导回也要写本机缩略图缓存，否则相册占位图、轨迹演示跳图
+- CDP 证据脚本：`apps/track-studio/scripts/browser-verify.mjs` 的 `harness` / `png-thumbs` / `webm` /
+  `network` / `offline` / `canvas-drag`；证据在 `docs/stages/evidence/`
+- 坑：`data:video/webm;codecs=vp9;base64,` 的 MIME 带分号，base64 前缀正则要用 `^data:[^,]*;base64,`
+
+## 阶段 18 要点（双模式编辑 + 导览图）
+
+- 真相源 `apps/track-studio/src/core/editorModel.ts`：**展平 stops**，`date`/`order` 是派生标签；
+  `normalize()` 幂等，所有改动函数都过它
+- **`buildJourney` 内部按 `takenAt` 重排** —— 只改数组顺序等于没改。`assignTimes()` 按草稿顺序
+  重排时间戳：原本递增的逐字不变，被拖到前面的整站平移。这是"编辑生效"的前提
+- 坐标 **手动 > EXIF**（任务书写成兜底，会让画布拖不动）；无坐标照片跳过而非编造
+- 交通方式只挂**每站最后一张**（内核按 photo 消费；站内按"继承上一段"）
+- 撤销栈 `editorHistory`：`commit` / `replace` 分离；拖动收尾必须用 `commitFrom(state,next,before)`，
+  否则 preview 后 commit 会因"值没变"不记历史
+- 卡片定格：位置 = f(照片坐标, 序号, 视口)，**不含 head**；光点进卡片只降透明度
+- `mercY` 是屏幕向下的（纬度越高 y 越小），算跨度要 `Math.abs`
+- PNG 导出拆 `plan`（纯函数）/ `render`（只调 ctx）/ `export`（建 canvas）；
+  省界由调用方注入 `drawOutline`，`core/` 不 import `theme-dark/`
+- jsdom：`fireEvent.pointerMove` 没有 clientX → 用 `new MouseEvent('pointermove')`；
+  `canvas.getContext` 返回 null，`gridMap` 已有空判断
+- **补做（11-27）**：`*_/__/` 别在模板字符串注释里用反引号；`serviceWorker.ready` 永不 reject；
+  SW 注册不能只挂 `load`（动态 import 可能已过）；画布初始视野必须用真实 rect，不能用兜底 1280；
+  `DEV` 下 `window.__tmEditor` 是 CDP 注入草稿的钩子（生产被 `import.meta.env.DEV` 摇掉）。
+  证据在 `docs/stages/evidence/`，跑法见 `apps/track-studio/scripts/browser-verify.mjs`
+
+## 阶段 17 要点（契约与加载器收口）
+
+- `packages/module-contract` 是**唯一一份**桥消息契约：`protocol.ts`（类型 + 信封守卫）、
+  `photos.ts`（`BridgePhoto` + `parseBridgePhotos`）、`manifest.ts`（`MODULES` / `ModuleId`）、
+  `security.ts`（泄漏兜底）。三侧平级 import，**没有生成物**（能 import 就不需要生成）
+- golden 样本在 `@travelmemory/module-contract/fixtures` 子路径，**不从根导出**（含 Blob，是测试数据）
+- `loadAmap({timeoutMs, failure})`：机制走 `loadAmapScript`，策略由宿主给。
+  主应用 15s+throw / trailshare 15s+throw / track-studio 8s+null（冷却重试仍在宿主）
+- **`npm run <script> --workspaces` 会假绿**（退出码取自最后一个工作区）→
+  根 script 全部改走 `tools/run-workspace-scripts.mjs`（串行、遇错即停、打汇总表）
+- 验收前端测试时必须**对账文件数**：vitest worker 被 OOM 打崩时文件会静默消失，
+  汇总仍写 passed。磁盘 test 文件数 == 日志文件数 才算真绿
+- 契约的验收方式是**故意改坏**：改 `photos-update` 后四侧（契约包/宿主/两个小应用）
+  必须全红。首次做时宿主是绿的，因为只断言了自己发出的 `init`
+- `.gitattributes`：源码 `eol=lf`、`.bat` `eol=crlf`。读源码做字符串断言的测试要归一 `\r\n`
+- **补做（11-27）**：清单加 `devUrlEnv`/`devPort`/`packageName`，宿主只读清单（源码守卫断言无模块分支）；
+  `BridgeIdentity` 只留 `ed25519*`；`PROTOCOL_VERSION = 2` 且 `init` 顶层带 `protocol`，
+  不符即回 `error` 不注入（破坏性验证四侧全红）。测试数字钉死 2，别用常量互证
 
 ## 阶段 16 要点（门禁与真相）
 

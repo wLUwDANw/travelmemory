@@ -8,7 +8,9 @@
  *  2. `update()` 会把可见卡片摆上屏（`display: block` + `translate3d` + 透明度），
  *     并同步引线锚点（`anchors` 的第 5 个分量置 1）—— 渲染器靠它画引线；
  *  3. 同屏卡片数量不超过 `MAX_CARDS`（5）—— 这是 showcase 里按截图调过的密度上限，
- *     破了就会出现"多张卡片叠在一起、文字互遮"。
+ *     破了就会出现"多张卡片叠在一起、文字互遮"；
+ *  4. **卡片位置与光点无关**（阶段 18 / W18-4）：同一进度下把光点挪走，
+ *     每张卡的 `transform` 必须逐字相同。
  *
  * 说明：`update()` 是"每帧调用"的 hot path，所以它只写 `style.transform` /
  * `style.opacity` / `display`，其余属性一概不碰 —— 断言也只盯这三样。
@@ -136,6 +138,49 @@ describe('PhotoCards', () => {
       if (anchors?.[index * ANCHOR_STRIDE + 4] === 1) visibleAnchors += 1;
     }
     expect(visibleAnchors).toBeGreaterThan(0);
+  });
+
+  it('卡片位置与光点无关：同一进度下换光点坐标，transform 逐字相同', async () => {
+    const ref = createRef<PhotoCardsHandle>();
+    await act(async () => {
+      root.render(<PhotoCards ref={ref} journey={JOURNEY} />);
+    });
+
+    const scene = prepareScene(JOURNEY);
+    const start = JOURNEY.photos[0];
+    const proj = analyticProjection(
+      { lng: start.lng ?? 0, lat: start.lat ?? 0 },
+      JOURNEY.suggestedZoom,
+      800,
+      600,
+    );
+    const progress = scene.photoS[2];
+
+    const snapshot = (): Array<{ shown: boolean; transform: string }> =>
+      Array.from(container.querySelectorAll<HTMLElement>('.card')).map((el) => ({
+        shown: el.style.display === 'block',
+        transform: el.style.transform,
+      }));
+
+    await act(async () => {
+      ref.current?.update(scene, proj, progress, true, 1000, proj.ox, proj.oy);
+    });
+    const before = snapshot();
+
+    // 光点挪到完全不同的位置：卡片的位置必须一个像素都不变
+    await act(async () => {
+      ref.current?.update(scene, proj, progress, true, 1000, proj.ox + 420, proj.oy + 260);
+    });
+    const after = snapshot();
+
+    const common = before
+      .map((item, index) => ({ item, index }))
+      .filter(({ item, index }) => item.shown && after[index].shown);
+    // 不是"全隐藏"造成的平凡相等
+    expect(common.length).toBeGreaterThan(0);
+    for (const { item, index } of common) {
+      expect(after[index].transform).toBe(item.transform);
+    }
   });
 
   it('还没走到的照片不上屏（进度 0 时不会把所有卡片摊开）', async () => {

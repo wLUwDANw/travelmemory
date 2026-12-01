@@ -1,0 +1,21 @@
+{
+  "task": "offline",
+  "pass": true,
+  "swState": {
+    "ready": true,
+    "controller": true,
+    "scope": "http://127.0.0.1:4174/",
+    "error": "",
+    "cacheKeys": [
+      "tm-track-studio-v1"
+    ],
+    "regs": 1,
+    "timedOut": false
+  },
+  "offlineDom": {
+    "len": 131,
+    "hasKeyword": true,
+    "head": "TRAVELMEMORY / 轨迹演示\n旅忆地图\n\n把散落在相册里的照片，还原成一条会生长的旅程轨迹。\n拖动时间轴回看任"
+  },
+  "reloadError": ""
+}

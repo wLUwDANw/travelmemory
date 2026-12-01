@@ -22,8 +22,12 @@ let stageSource = '';
 beforeAll(async () => {
   const specifier = ['node', 'fs'].join(':');
   const fs = (await import(/* @vite-ignore */ specifier)) as unknown as FsLike;
-  cardsSource = fs.readFileSync(new URL('./PhotoCards.tsx', import.meta.url), 'utf8');
-  stageSource = fs.readFileSync(new URL('./ReplayStage.tsx', import.meta.url), 'utf8');
+  // 源码断言必须先把 CRLF 归一成 LF：Git 在 Windows 上可能按 core.autocrlf
+  // 检出 CRLF，而断言里的片段写的是 LF，换一台机器就会红（阶段 17 修）。
+  const read = (file: string): string =>
+    fs.readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  cardsSource = read('./PhotoCards.tsx');
+  stageSource = read('./ReplayStage.tsx');
 });
 
 function stripComments(text: string): string {

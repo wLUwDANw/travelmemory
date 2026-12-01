@@ -11,7 +11,7 @@
 
 import type { PhotoListItem } from '../../services/api/photos';
 import type { TripView } from '../../services/api/trips';
-import type { StudioMode } from '../../services/studio-bridge/types';
+import type { ModuleId } from '@travelmemory/module-contract';
 
 /**
  * 挑照片。
@@ -26,8 +26,8 @@ import type { StudioMode } from '../../services/studio-bridge/types';
  * 2. 同一张照片在行程里出现多次（只保留第一次，`postMessage` 的 transfer 不能被同一
  *    `ArrayBuffer` 移交两次；一张照片进两个地点是可能的人为操作）。
  */
-export function selectStudioPhotos(
-  mode: StudioMode,
+export function selectBridgePhotos(
+  mode: ModuleId,
   trip: TripView | undefined,
   library: readonly PhotoListItem[],
 ): PhotoListItem[] {
