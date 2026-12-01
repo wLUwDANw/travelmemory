@@ -26,7 +26,7 @@ afterEach(() => {
 
 describe('身份注入契约：只认 privHex', () => {
   it('privHex 键名被接受，身份来源切到 injected', () => {
-    const accepted = setInjectedIdentity({ privHex: SEED });
+    const accepted = setInjectedIdentity({ ed25519Priv: SEED });
 
     expect(accepted).toBe(true);
     expect(identitySource()).toBe('injected');
@@ -46,15 +46,20 @@ describe('身份注入契约：只认 privHex', () => {
   });
 });
 
-describe('embed-harness 必须发 privHex（否则"使用主应用身份"永远验不到）', () => {
-  it('public/embed-harness.html 的 init payload 含 privHex 而非 seed', () => {
+describe('embed-harness 必须发新协议（否则"使用主应用身份"永远验不到）', () => {
+  it('init 顶层带 protocol=2，身份是 ed25519* 两键，不出现旧别名', () => {
     const harnessPath = resolve(process.cwd(), 'public/embed-harness.html');
     const html = readFileSync(harnessPath, 'utf8');
     // 只截取 btn-init 的 click 处理块，避免命中其它位置的 seed 字样
     const initBlock = html.slice(html.indexOf("getElementById('btn-init')"));
     const block = initBlock.slice(0, initBlock.indexOf('});'));
 
-    expect(block).toContain('privHex');
+    expect(block).toContain("protocol: 2");
+    expect(block).toContain('ed25519Priv');
+    expect(block).toContain('ed25519Pub');
+    // 旧别名不能回来：新版 setInjectedIdentity 读的是 ed25519Priv
+    expect(block).not.toContain('privHex');
+    expect(block).not.toContain('pubkey:');
     expect(block).not.toMatch(/\bseed\s*:/);
   });
 });

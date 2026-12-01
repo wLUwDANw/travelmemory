@@ -12,6 +12,13 @@ export interface DonePanelProps {
   onDownloadVideo: () => void;
   onDownloadJourney: () => void;
   onImportToMain: () => void;
+  /**
+   * 回编辑页继续改（阶段 20）。
+   *
+   * 之前完成页只有「关闭」：用户想改个交通方式就得重来一遍导入。
+   * 视频已经录好、数据都在内存里，回编辑不会丢任何东西。
+   */
+  onBackToEdit: () => void;
   onClose: () => void;
 }
 
@@ -41,6 +48,9 @@ export function DonePanel(props: DonePanelProps): JSX.Element {
       )}
 
       <div className="done-actions">
+        <button type="button" className="btn btn-ghost" onClick={props.onBackToEdit}>
+          ← 返回编辑
+        </button>
         <button
           type="button"
           className="btn btn-primary"
@@ -62,7 +72,7 @@ export function DonePanel(props: DonePanelProps): JSX.Element {
           导回主应用
         </button>
         <button type="button" className="btn btn-ghost" onClick={props.onClose}>
-          关闭（清空内存）
+          {embedded ? '关闭并回到主应用' : '关闭（清空内存）'}
         </button>
       </div>
 

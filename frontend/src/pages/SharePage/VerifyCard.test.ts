@@ -195,3 +195,41 @@ describe('VerifyCard 的信任感来自"逐条可核对"', () => {
     expect(screen.queryByText(/无需信任服务器/)).toBeNull();
   });
 });
+
+describe('VerifyCard 复用导入区的结论（P19-1）', () => {
+  const CRED = { privHex: '11'.repeat(32) };
+
+  it('导入区已给出结论时，不再渲染第二个选文件入口', () => {
+    render(createElement(VerifyCard, { cred: CRED, externalResult: allPassView() }));
+
+    expect(screen.getByText('已使用导入区解出的信物')).toBeTruthy();
+    expect(screen.queryByText('选择文件并验证')).toBeNull();
+    expect(document.querySelector('input[type="file"]')).toBeNull();
+    // 结论本身照常显示
+    expect(screen.getAllByText('通过')).toHaveLength(3);
+  });
+
+  it('导入区换文件后：上一次手动验证的结论作废，跟着新文件走', async () => {
+    const { container, rerender } = render(createElement(VerifyCard, { cred: CRED }));
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', {
+      value: [fileOf('fake.trailshare', JSON.stringify({ hello: 'world' }))],
+      configurable: true,
+    });
+    fireEvent.change(input);
+    await waitFor(() => expect(screen.getByText('不要接受这个信物')).toBeTruthy(), {
+      timeout: 5000,
+    });
+
+    // 导入区导入了一个正常信物 → 卡片必须换成新结论，而不是继续显示"不要接受"
+    const next = allPassView();
+    next.from = { displayName: '阿岚', pubkey: 'ed25519:' + 'ef'.repeat(32) };
+    rerender(createElement(VerifyCard, { cred: CRED, externalResult: next }));
+
+    await waitFor(() => expect(screen.getByText('阿岚')).toBeTruthy(), { timeout: 5000 });
+    expect(screen.queryByText('不要接受这个信物')).toBeNull();
+    expect(screen.getAllByText('通过')).toHaveLength(3);
+    expect(screen.queryByText('选择文件并验证')).toBeNull();
+  });
+});

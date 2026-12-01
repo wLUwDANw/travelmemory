@@ -54,9 +54,32 @@ import { applyLocation } from '../core/validate';
 import { canRecord, recordCanvas } from '../core/videoRecorder';
 import { loadIdentity, type LocalIdentity } from '../core/identity';
 import { buildJourneyBundle, downloadBlob } from '../core/journeyBuild';
+import { exportJourneyPng } from '../core/imageExport';
+import { loadProvinces, renderChinaOutline } from '../map/chinaOutline';
+import {
+  createEmptyDraft,
+  draftFromSystemPhotos,
+  draftToTrailPhotos,
+  unplacedPhotoIds,
+  type EditableJourney,
+} from '../core/editorModel';
+import {
+  canRedo,
+  canUndo,
+  commit,
+  commitFrom,
+  createHistory,
+  historyIntent,
+  redo,
+  replace,
+  undo,
+  type HistoryState,
+} from '../core/editorHistory';
+import { CanvasEditor } from '../editor/CanvasEditor';
+import { ListEditor } from '../editor/ListEditor';
 import { demoPhotosForExport, journeyFileJson, signJourneyFile } from './exportJourney';
 import { DEMO_TRIPS } from './data/demoJourneys';
-import { createGridMap, type GridMapController } from './map/gridMap';
+import { createGridMap, type GridMapController } from '../map/gridMap';
 import { DonePanel } from './ui/DonePanel';
 import { Hud, type HudHandle } from './ui/Hud';
 import { Landing } from './ui/Landing';
@@ -65,7 +88,7 @@ import { SetupPanel } from './ui/SetupPanel';
 import { Timeline, type TimelineHandle } from './ui/Timeline';
 import './styles.css';
 
-type Mode = 'landing' | 'setup' | 'play' | 'done';
+type Mode = 'landing' | 'setup' | 'edit' | 'play' | 'done';
 
 /** 导出的旅程标题（本应用不采集标题）。 */
 const IMPORTED_TITLE = '我的旅程';
@@ -476,7 +499,7 @@ function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element
       <PhotoCards ref={cardsRef} journey={journey} />
       <Hud ref={hudRef} title={journey.title} subtitle={journey.subtitle} />
       <button type="button" className="back-btn" onClick={onBack}>
-        返回调整
+        ← 返回
       </button>
 
       <button type="button" className="export-btn" disabled={exporting} onClick={handleExport}>
@@ -514,6 +537,31 @@ export default function App(): JSX.Element {
   );
 }
 
+/**
+ * **仅开发环境**的测试钩子（阶段 18 补做 / P7）。
+ *
+ * 画布拖动要在真浏览器里验，但"导入照片 → 进入编辑"这条路走不通 CDP
+ * （文件选择器无法自动化）。所以 DEV 下挂一个小接口，让验证脚本能直接注入
+ * 一份草稿并切到画布。
+ *
+ * 生产构建里 `import.meta.env.DEV` 为 `false`，这段代码不会执行 —— 不是"藏起来"，
+ * 是构建期就被替换掉了。`browser-verify.mjs --task=canvas-drag` 依赖它。
+ */
+declare global {
+  interface Window {
+    __tmEditor?: {
+      loadDraft(draft: EditableJourney): void;
+      openList(): void;
+      snapshot(): {
+        stops: Array<{ id: string; name: string; manualLat?: number; manualLng?: number }>;
+        canUndo: boolean;
+        canRedo: boolean;
+        view: 'list' | 'canvas';
+      };
+    };
+  }
+}
+
 function DarkApp(): JSX.Element {
   const [mode, setMode] = useState<Mode>('landing');
   /** 演示线（`Photo[]` 自带坐标，不需要补点）。 */
@@ -535,6 +583,17 @@ function DarkApp(): JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [videoBlob, setVideoBlob] = useState<Blob | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  /**
+   * 编辑器撤销栈（阶段 18）。`present` 就是列表与画布**共用的那一份**草稿 ——
+   * 两个编辑器都只是它的受控视图，所以"改一边另一边立刻变"不需要额外的同步代码。
+   */
+  const [draftHistory, setDraftHistory] = useState<HistoryState<EditableJourney>>(() =>
+    createHistory(createEmptyDraft()),
+  );
+  /** 是否已经进入过编辑：决定播放时用草稿还是老的 photos 路径。 */
+  const [draftActive, setDraftActive] = useState(false);
+  /** 编辑页的两个视图（同一份草稿的两种皮肤）。 */
+  const [editorView, setEditorView] = useState<'list' | 'canvas'>('list');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -590,6 +649,19 @@ function DarkApp(): JSX.Element {
         photos: demoTrip.photos,
       });
     }
+    if (draftActive) {
+      // 阶段 18：编辑过就按草稿走。草稿已经算好了「手动坐标优先」与「交通方式只挂离站那张」，
+      // 都算进 `Photo[]` 里了，这里不再碰 photos/transports。
+      const trail = draftToTrailPhotos(draftHistory.present);
+      const located = trail.filter((photo) => photo.lat !== null && photo.lng !== null).length;
+      if (located < 2) return null;
+      return buildJourney({
+        id: 'track-studio-dark',
+        title: draftHistory.present.title,
+        subtitle: `${trail.length} 张照片 · ${draftHistory.present.stops.length} 站`,
+        photos: trail,
+      });
+    }
     if (photos.length === 0) return null;
     // W14-3a：把用户选的每段交通工具带进 `Photo.transportToNext`，
     // 内核 `Renderer` 会按 `TRANSPORT_STYLE` 画出不同线型/颜色。
@@ -602,7 +674,7 @@ function DarkApp(): JSX.Element {
       subtitle: `${trail.length} 张照片 · ${located} 个定位点`,
       photos: trail,
     });
-  }, [mode, demoTrip, photos, transportMap]);
+  }, [mode, demoTrip, photos, transportMap, draftActive, draftHistory.present]);
 
   /* ── 导入（系统相册 / 拖拽）───────────────────────────────── */
   /**
@@ -679,18 +751,90 @@ function DarkApp(): JSX.Element {
     setTransports((prev) => ({ ...prev, [photoId]: next }));
   }, []);
 
+  /** 开始编排：把导入的照片折成草稿，进列表编辑器（阶段 18）。 */
   const handleStart = useCallback(() => {
-    setMode('play');
+    if (photos.length === 0) return;
+    setDraftHistory(createHistory(draftFromSystemPhotos(photos)));
+    setDraftActive(true);
+    setEditorView('list');
+    setMode('edit');
+  }, [photos]);
+
+  /** 提交一次编辑（压历史栈）。列表与画布都走这一个入口。 */
+  const applyDraft = useCallback((next: EditableJourney, before?: EditableJourney) => {
+    setDraftHistory((state) => (before ? commitFrom(state, next, before) : commit(state, next)));
   }, []);
+
+  /** 拖动中：只改现状，不压历史（否则撤一次只退一个像素）。 */
+  const previewDraft = useCallback((next: EditableJourney) => {
+    setDraftHistory((state) => replace(state, next));
+  }, []);
+
+  const handleUndo = useCallback(() => setDraftHistory(undo), []);
+  const handleRedo = useCallback(() => setDraftHistory(redo), []);
+
+  /* 撤销/重做快捷键：只在编辑页生效，且不抢输入框的 Ctrl+Z（改名时要能正常撤销文字） */
+  useEffect(() => {
+    if (mode !== 'edit') return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName ?? '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const intent = historyIntent(event);
+      if (!intent) return;
+      event.preventDefault();
+      if (intent === 'undo') handleUndo();
+      else handleRedo();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mode, handleUndo, handleRedo]);
 
   const handleBackFromSetup = useCallback(() => {
     setMode('landing');
   }, []);
 
   const handleBackFromPlay = useCallback(() => {
-    // 演示线没有补点页，退回首页；相册导入的退回补点页
-    setMode(demoTrip ? 'landing' : 'setup');
-  }, [demoTrip]);
+    // 演示线没有补点页，退回首页；编辑过的退回编辑页；否则回补点页
+    if (demoTrip) setMode('landing');
+    else if (draftActive) setMode('edit');
+    else setMode('setup');
+  }, [demoTrip, draftActive]);
+
+  /**
+   * 导出 PNG 导览图（W18-5）。
+   *
+   * 省界用**现有的本地 JSON**（`loadProvinces` 走同源 fetch，离线时自然失败）；
+   * 失败就不画省界，只画轨迹与缩略图 —— 导出不能因为底图缺失而整个失败。
+   */
+  /**
+   * 导出用的草稿（W18-5 补做 / P4）。
+   *
+   * - 编辑过 → 用编辑中的草稿；
+   * - 演示线 → 把演示照片折成草稿（只借数据导出，**不把演示线塞进编辑器**）；
+   * - 都没有 → null（完成页按钮置灰）。
+   */
+  const exportDraft = useMemo<EditableJourney | null>(() => {
+    if (draftActive) return draftHistory.present;
+    if (demoTrip) return draftFromSystemPhotos(demoPhotosForExport(demoTrip.photos));
+    return null;
+  }, [draftActive, draftHistory.present, demoTrip]);
+
+  const handleExportImage = useCallback(async (): Promise<void> => {
+    if (!exportDraft) return;
+    const collection = await loadProvinces();
+    const result = await exportJourneyPng(exportDraft, {
+      drawOutline: collection
+        ? (ctx, projection) =>
+            renderChinaOutline(ctx, projection, collection, {
+              color: 'rgba(148,163,184,0.42)',
+              lineWidth: 1,
+              frame: 'wgs84',
+            })
+        : undefined,
+    });
+    if (result) downloadBlob(result.blob, result.filename);
+  }, [exportDraft]);
 
   const handleExported = useCallback((blob: Blob) => {
     setVideoBlob(blob);
@@ -773,12 +917,46 @@ function DarkApp(): JSX.Element {
     );
   }, [signedJourney]);
 
+  /* 仅 DEV：给 `scripts/browser-verify.mjs` 注入草稿用（生产构建里整段被摇掉） */
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    window.__tmEditor = {
+      loadDraft(next) {
+        setDraftHistory(createHistory(next));
+        setDraftActive(true);
+        setEditorView('canvas');
+        setMode('edit');
+      },
+      openList() {
+        setEditorView('list');
+      },
+      snapshot() {
+        return {
+          stops: draftHistory.present.stops.map((stop) => ({
+            id: stop.id,
+            name: stop.name,
+            manualLat: stop.manualLat,
+            manualLng: stop.manualLng,
+          })),
+          canUndo: canUndo(draftHistory),
+          canRedo: canRedo(draftHistory),
+          view: editorView,
+        };
+      },
+    };
+    return () => {
+      delete window.__tmEditor;
+    };
+  }, [draftHistory, editorView]);
+
   const handleClose = useCallback(() => {
     setDemoTrip(null);
     setPhotos([]);
     setTransports({});
     setVideoBlob(null);
     setError(null);
+    setDraftHistory(createHistory(createEmptyDraft()));
+    setDraftActive(false);
     setMode('landing');
   }, []);
 
@@ -810,6 +988,39 @@ function DarkApp(): JSX.Element {
     );
   }
 
+  if (mode === 'edit') {
+    const skipped = unplacedPhotoIds(draftHistory.present).length;
+    const goPlay = (): void => setMode('play');
+    const goBack = (): void => setMode('setup');
+    if (editorView === 'canvas') {
+      return (
+        <CanvasEditor
+          draft={draftHistory.present}
+          onPreview={previewDraft}
+          onCommit={applyDraft}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          canUndo={canUndo(draftHistory)}
+          canRedo={canRedo(draftHistory)}
+          onOpenList={() => setEditorView('list')}
+          onPlay={goPlay}
+          onBack={goBack}
+          skippedCount={skipped}
+        />
+      );
+    }
+    return (
+      <ListEditor
+        draft={draftHistory.present}
+        onChange={applyDraft}
+        onOpenCanvas={() => setEditorView('canvas')}
+        onPlay={goPlay}
+        onBack={goBack}
+        skippedCount={skipped}
+      />
+    );
+  }
+
   if (mode === 'play' && journey && journey.track.length > 0) {
     return <PlayStage journey={journey} onBack={handleBackFromPlay} onExported={handleExported} />;
   }
@@ -823,7 +1034,9 @@ function DarkApp(): JSX.Element {
         signerPubkey={signedJourney ? signedJourney.signerPubkey : null}
         onDownload={handleDownloadVideo}
         onExportJson={handleExportJson}
+        onExportImage={exportDraft ? () => void handleExportImage() : null}
         onReplay={handleReplay}
+        onBackToEdit={() => setMode('edit')}
         onClose={handleClose}
       />
     );

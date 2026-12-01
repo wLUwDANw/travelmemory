@@ -41,6 +41,7 @@ function props(overrides: Partial<LandingProps> = {}): LandingProps {
     onPickSystem: () => undefined,
     onPickLibrary: () => undefined,
     onReceiveFile: () => undefined,
+    onClose: () => undefined,
     ...overrides,
   };
 }

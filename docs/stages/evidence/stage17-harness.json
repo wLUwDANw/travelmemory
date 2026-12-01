@@ -1,0 +1,8 @@
+{
+  "task": "harness",
+  "pass": true,
+  "clicked": true,
+  "goodAccepted": true,
+  "staleRejected": true,
+  "log": "16:32:57  iframe loaded\n16:32:57  ← ready（可以在此时发 init）\n16:32:58  → init（protocol 2，5 张照片，含 transfer）\n16:33:00  ← error: 协议版本不匹配（期望 2，收到 1），请升级"
+}

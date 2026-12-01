@@ -13,7 +13,7 @@
  * 两者混用不会出问题：摘要值是确定的，只要不把 hex 大小写写歪。
  */
 
-import { bytesToHex, toArrayBuffer, utf8 } from './binary';
+import { bytesToHex, toBufferSource, utf8 } from './binary';
 
 /** 取 WebCrypto 的 subtle。Node 18+ 与浏览器都有 `globalThis.crypto`；
  * `file://` 下它是 undefined —— 那时整个信物流程本来也跑不起来，给出可读报错即可。 */
@@ -27,7 +27,7 @@ function subtle(): SubtleCrypto {
 
 /** 字节 → 32 字节摘要。 */
 export async function sha256Bytes(data: Uint8Array): Promise<Uint8Array> {
-  const digest = await subtle().digest('SHA-256', toArrayBuffer(data));
+  const digest = await subtle().digest('SHA-256', toBufferSource(data));
   return new Uint8Array(digest);
 }
 

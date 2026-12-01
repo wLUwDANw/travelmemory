@@ -40,32 +40,24 @@ import { toast } from '../../components/ui/use-toast';
 import { importJourneyToMain } from '../../services/journey-import/journeyToTrip';
 import { resolveNativeBridge } from '../../services/native';
 import { createStudioBridge } from '../../services/studio-bridge/bridge';
+import { moduleById } from '@travelmemory/module-contract';
 import type {
-  StudioIdentity,
-  StudioInitPayload,
-  StudioMode,
-  StudioPhoto,
-} from '../../services/studio-bridge/types';
+  BridgeIdentity,
+  BridgeInitPayload,
+  ModuleId,
+  BridgePhoto,
+} from '@travelmemory/module-contract';
 import type { PhotoListItem } from '../../services/api/photos';
 import type { TripView } from '../../services/api/trips';
 import { toBase64 } from '../../utils/base64';
 import { THUMB_MAX_EDGE } from '../MapPage/photoImport';
 import { loadOrCreateIdentity } from '../SharePage/identity';
-import { selectStudioPhotos } from './selectPhotos';
+import { resolveModuleHost } from './moduleHost';
+import { selectBridgePhotos } from './selectPhotos';
 import './StudioEmbed.css';
 
 /** 握手超时。5 秒足够 dev server 冷启动响应，又不至于让"没开小应用"的用户干等。 */
 const HANDSHAKE_TIMEOUT_MS = 5000;
-
-/** 小应用的基地址（**不写死在代码里**：留空则回落到 dev 默认端口）。 */
-function studioBaseUrl(mode: StudioMode): string {
-  const configured: unknown =
-    mode === 'track' ? import.meta.env.VITE_STUDIO_TRACK_URL : import.meta.env.VITE_STUDIO_SHARE_URL;
-  const raw = typeof configured === 'string' ? configured.trim() : '';
-  if (raw.length > 0) return raw.replace(/\/+$/, '');
-  // 没有配置时才用默认值：`.env.example` 里给的也是这两个，但留空的人不该看到白屏
-  return mode === 'track' ? 'http://localhost:5174' : 'http://localhost:5175';
-}
 
 /** 取 origin；非法 URL 返回空串（由调用方显示错误卡片）。 */
 function originOf(url: string): string {
@@ -77,24 +69,10 @@ function originOf(url: string): string {
   }
 }
 
-/** 「小应用未启动」的提示（E6）：把**确切命令**给出来，用户照抄就能解决。 */
-function notRunningText(mode: StudioMode): string {
-  const command =
-    mode === 'track'
-      ? 'npm run dev -w @travelmemory/track-studio'
-      : 'npm run dev -w @travelmemory/trailshare-standalone';
-  return `小应用未启动。请运行 ${command}`;
-}
-
-const MODE_TITLE: Record<StudioMode, string> = {
-  track: '轨迹演示',
-  share: '分享这个旅程',
-};
-
 export interface StudioEmbedProps {
   open: boolean;
   onClose: () => void;
-  mode: StudioMode;
+  mode: ModuleId;
   /** `share` 模式必传：要分享的行程。 */
   trip?: TripView;
   /** `track` 模式传主应用照片库；`share` 模式会自动过滤成该行程的照片。 */
@@ -143,16 +121,24 @@ export function StudioEmbed({
   const [missingCount, setMissingCount] = useState(0);
   const [busyText, setBusyText] = useState<string | null>(null);
 
-  const base = studioBaseUrl(mode).replace(/\/+$/, '');
+  // 阶段 17 补做：标题、origin、入口路径、未启动提示全部来自清单（见 `moduleHost.ts`）。
+  // 这里没有任何「按模块 id 分支」的三元表达式 —— 加第三个模块不用改这个文件。
+  const manifest = moduleById(mode);
+  const host = manifest
+    ? resolveModuleHost(manifest, import.meta.env)
+    : { title: mode, baseUrl: '', entryPath: '/embed.html', notRunningText: '小应用未启动。' };
+  const base = host.baseUrl;
   const targetOrigin = originOf(base);
   // `parentOrigin` 让小应用知道该把 ready / import-to-main 发给谁（它是另一个 origin，
   // 主应用 dev 的 localhost:5173 不在它内置的白名单里）。见阶段 11 §2.3。
   const parentOrigin = typeof window === 'undefined' ? '' : window.location.origin;
-  // 阶段 13 / W13-5：小应用现在有两个 HTML 入口 —— `index.html` 是深色独立版
-  // （全程零网络、没有地图），`embed.html` 才是给 iframe 用的浅色地图版。
-  // 主应用必须显式指向 `embed.html`，否则嵌进来的是一份"没有地图的独立版"。
-  // `base` 先去掉尾部斜杠，避免拼出 `//embed.html`（部分静态托管会把它当协议相对 URL）。
-  const src = `${base}/embed.html?embedded=1&parentOrigin=${encodeURIComponent(parentOrigin)}`;
+  // 阶段 13 / W13-5：小应用有两个 HTML 入口 —— `/` 是独立版（零网络、没有地图），
+  // `/embed.html` 才是给 iframe 用的地图版。主应用必须显式指向后者。
+  //
+  // 阶段 17：入口路径改从清单取（`moduleById(mode).entries.embed.path`），
+  // 不再在宿主里写死 `embed.html` —— 清单是唯一源，加第三个模块时宿主无需改这一行。
+  // origin 仍来自环境变量：它属于部署环境，不属于协议。
+  const src = `${base}${host.entryPath}?embedded=1&parentOrigin=${encodeURIComponent(parentOrigin)}`;
 
   /* 每次打开都从零开始：上一次的错误卡片 / 计数 / load 标记不该留在新会话里。 */
   useEffect(() => {
@@ -166,20 +152,19 @@ export function StudioEmbed({
   }, [open, mode]);
 
   /** 收到 `ready` 时组装注入载荷：身份（两个键名都发）+ 缩略图 + 行程。 */
-  const buildInitPayload = useCallback(async (): Promise<StudioInitPayload> => {
+  const buildInitPayload = useCallback(async (): Promise<BridgeInitPayload> => {
     const current = latest.current;
     const identity = loadOrCreateIdentity();
-    const studioIdentity: StudioIdentity = {
-      privHex: identity.privHex,
-      pubkey: identity.pubkey,
-      // 阶段 11 任务书 §6.1 的键名，与上面同值（两个 app 认的是上面那对）
+    // 阶段 17 补做：只发 `ed25519*` 两键。宿主的 `LocalIdentity` 内部仍叫
+    // `privHex/pubkey`，映射发生在这里，不扩散到协议里。
+    const studioIdentity: BridgeIdentity = {
       ed25519Priv: identity.privHex,
       ed25519Pub: identity.pubkey,
     };
 
-    const picked = selectStudioPhotos(current.mode, current.trip, current.photos);
+    const picked = selectBridgePhotos(current.mode, current.trip, current.photos);
     const native = resolveNativeBridge();
-    const studioPhotos: StudioPhoto[] = [];
+    const studioPhotos: BridgePhoto[] = [];
     let missing = 0;
 
     for (const photo of picked) {
@@ -204,7 +189,7 @@ export function StudioEmbed({
 
       // 小应用用 `name` 推断"地点名"（`placeNameFromFileName`），所以给个可读的名字
       const label = photo.caption?.trim() || photo.takenAtLocal?.trim() || photo.id;
-      const payloadPhoto: StudioPhoto = {
+      const payloadPhoto: BridgePhoto = {
         id: photo.id,
         bytes: owned,
         name: `${label}.jpg`,
@@ -233,7 +218,11 @@ export function StudioEmbed({
   const handleImportToMain = useCallback(async (journey: unknown): Promise<void> => {
     setBusyText('正在导入旅程…');
     try {
-      const stats = await importJourneyToMain(journey);
+      // 阶段 18 补做：把本机缩略图缓存交给导回链路，否则导回的照片只有库记录、
+      // 没有缩略图（相册显示占位图、轨迹演示跳图）。
+      const stats = await importJourneyToMain(journey, {
+        thumbs: resolveNativeBridge().thumbs,
+      });
       // 统计进控制台而不是 toast：toast 文案是验收口径（见任务书 §2.3）
       console.info('[studio] 导回结果', stats);
       await latest.current.onTripsChanged?.();
@@ -278,11 +267,21 @@ export function StudioEmbed({
    * 若每次 render 都是新引用且进了建桥 effect 的依赖数组，父组件刷新就会重建桥，
    * 而子应用只在挂载时发一次 `ready` —— 新的监听器等不到第二条，界面卡在"正在握手"。
    */
-  const handleReady = useCallback(async (): Promise<StudioInitPayload> => {
+  const handleReady = useCallback(async (): Promise<BridgeInitPayload> => {
     clearTimerRef.current();
     setReady(true);
     return buildInitPayload();
   }, [buildInitPayload]);
+
+  /**
+   * 小应用请求关闭（阶段 20）：它的「← 返回」在顶层页面退化成这一条。
+   *
+   * 与右上角 X 走同一个出口 —— 区别只在来源：用户在小应用里点返回，
+   * 期望的是"回到主应用"，不是"丢掉刚才的编辑"。
+   */
+  const handleRequestClose = useCallback((): void => {
+    latest.current.onClose();
+  }, []);
 
   /** 桥自己报的错（子应用的 `{type:'error'}` 或发送失败）。 */
   const handleBridgeError = useCallback((message: string): void => {
@@ -304,7 +303,7 @@ export function StudioEmbed({
       // 两条也都必须带启动命令 —— `onLoad` 判断不了服务是否真的在跑
       // （浏览器对"连接被拒绝"也发 load 事件，错误页照样算 loaded），
       // 所以"已加载"分支同样要给命令，否则用户看到的是一个无从下手的地址。
-      const command = notRunningText(latest.current.mode);
+      const command = host.notRunningText;
       setErrorText(
         loadedRef.current
           ? `握手超时：小应用页面已加载，但 5 秒内没有收到它的就绪信号（ready）。请确认地址可访问：${base}。${command}`
@@ -322,6 +321,7 @@ export function StudioEmbed({
         onReady: handleReady,
         onImportToMain: handleImportToMain,
         onDownload: handleDownload,
+        onRequestClose: handleRequestClose,
         onError: handleBridgeError,
       },
     });
@@ -343,6 +343,7 @@ export function StudioEmbed({
     handleReady,
     handleImportToMain,
     handleDownload,
+    handleRequestClose,
     handleBridgeError,
   ]);
 
@@ -371,7 +372,7 @@ export function StudioEmbed({
         <div className="studio-embed-root">
           <header className="studio-embed-bar">
             <div className="studio-embed-heading">
-              <DialogTitle className="studio-embed-title">{MODE_TITLE[mode]}</DialogTitle>
+              <DialogTitle className="studio-embed-title">{host.title}</DialogTitle>
               <DialogDescription id="studio-embed-desc" className="studio-embed-subtitle">
                 {subtitle}
               </DialogDescription>
@@ -422,7 +423,7 @@ export function StudioEmbed({
             {open ? (
               <iframe
                 ref={setIframeEl}
-                title={MODE_TITLE[mode]}
+                title={host.title}
                 src={src}
                 allow="camera; fullscreen"
                 className="studio-embed-frame"

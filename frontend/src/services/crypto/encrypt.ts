@@ -21,7 +21,14 @@ import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
 
 import type { WrappedKey } from '../../types/share';
-import { bytesToHex, concatBytes, hexToBytes, toArrayBuffer, toBytes, utf8 } from '../../utils/binary';
+import {
+  bytesToHex,
+  concatBytes,
+  hexToBytes,
+  toBufferSource,
+  toBytes,
+  utf8,
+} from '../../utils/binary';
 import { fromBase64, toBase64 } from '../../utils/base64';
 import { sha256Bytes } from '../../utils/hash';
 import {
@@ -50,7 +57,7 @@ const WRAP_KEY_BYTES = 32;
 export async function importAesKey(rawBytes: Uint8Array): Promise<CryptoKey> {
   return globalThis.crypto.subtle.importKey(
     'raw',
-    toArrayBuffer(rawBytes),
+    toBufferSource(rawBytes),
     { name: 'AES-GCM' },
     false,
     ['encrypt', 'decrypt'],
@@ -73,9 +80,9 @@ export async function encryptBytes(
 ): Promise<{ ivB64: string; dataB64: string }> {
   const iv = newIv();
   const cipher = await globalThis.crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+    { name: 'AES-GCM', iv: toBufferSource(iv) },
     key,
-    toArrayBuffer(data),
+    toBufferSource(data),
   );
   return { ivB64: toBase64(iv), dataB64: toBase64(new Uint8Array(cipher)) };
 }
@@ -83,9 +90,9 @@ export async function encryptBytes(
 /** AES-GCM 解密。密文/IV 被改动一个字节都会抛（GCM tag 校验失败）。 */
 export async function decryptBytes(key: CryptoKey, ivB64: string, dataB64: string): Promise<Uint8Array> {
   const plain = await globalThis.crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(fromBase64(ivB64)) },
+    { name: 'AES-GCM', iv: toBufferSource(fromBase64(ivB64)) },
     key,
-    toArrayBuffer(fromBase64(dataB64)),
+    toBufferSource(fromBase64(dataB64)),
   );
   return new Uint8Array(plain);
 }

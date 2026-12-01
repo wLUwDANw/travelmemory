@@ -16,6 +16,11 @@ export interface DonePanelProps {
   onDownloadShare: () => void;
   onDownloadJourney: () => void;
   onImportToMain: () => void;
+  /**
+   * 回编辑页继续改（阶段 20）。之前完成页只有「关闭」：想改一个地点就得重来，
+   * 而重来意味着重新选照片、重新填收件人。
+   */
+  onBackToEdit: () => void;
   onClose: () => void;
 }
 
@@ -57,6 +62,9 @@ export function DonePanel(props: DonePanelProps): JSX.Element {
       </p>
 
       <div className="done-actions">
+        <button type="button" className="btn btn-ghost" onClick={props.onBackToEdit}>
+          ← 返回编辑
+        </button>
         <button
           type="button"
           className="btn btn-primary"
@@ -78,7 +86,7 @@ export function DonePanel(props: DonePanelProps): JSX.Element {
           导回主应用
         </button>
         <button type="button" className="btn btn-ghost" onClick={props.onClose}>
-          关闭（清空内存）
+          {props.embedded ? '关闭并回到主应用' : '关闭（清空内存）'}
         </button>
       </div>
 

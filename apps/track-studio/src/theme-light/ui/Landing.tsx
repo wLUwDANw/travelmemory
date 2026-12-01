@@ -54,9 +54,13 @@ export function Landing(props: LandingProps): JSX.Element {
       <header className="landing-head">
         <div className="brand">TRACK STUDIO</div>
         <h1>把相册里的一天，走成一条会动的地图</h1>
+        {/* 阶段 20：嵌入时不能说"没有服务器" —— 主应用自己就带着后端和 AI。
+            这里改成按场景说话，避免和主应用的实际情况打架。 */}
         <p className="lead">
           选几张带位置信息的照片，这里会按拍摄时间把地点连成轨迹并播放出来。
-          没有账号、没有服务器，关掉页面数据就没了。
+          {embedded
+            ? '照片由主应用传入，本页面不保存、不上传；关掉这一层就清空。'
+            : '没有账号、没有服务器，关掉页面数据就没了。'}
         </p>
       </header>
 

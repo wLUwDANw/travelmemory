@@ -22,7 +22,6 @@ import {
   type JourneyBundle,
   type JourneyPhotoLike,
 } from '@travelmemory/journey-transfer';
-import type { SystemPhoto } from '@travelmemory/photo-source';
 
 import { parseTakenAt, placeNameFromFileName } from './photoImport';
 
@@ -31,9 +30,20 @@ const DEFAULT_TAG = 'leisure';
 /** 未采集强度时的默认值（三档里语义最中性的）。 */
 const DEFAULT_INTENSITY = 'mid';
 
+/**
+ * 导出只需要"一张照片的最小身份"，不需要 `SystemPhoto` 的 `bytes`。
+ *
+ * 阶段 18 的编辑器草稿里没有原始字节（它只存缩略图 dataURL），
+ * 用结构类型而不是把 `SystemPhoto` 抄一遍，`SystemPhoto[]` 仍然可以直接传进来。
+ */
+export interface ExportablePhoto extends JourneyPhotoLike {
+  id: string;
+  name: string;
+}
+
 export interface JourneyExportInput {
   title: string;
-  photos: readonly SystemPhoto[];
+  photos: readonly ExportablePhoto[];
   /** 覆盖导出时间（测试用）。缺省 = 当前时刻。 */
   exportedAt?: string;
 }

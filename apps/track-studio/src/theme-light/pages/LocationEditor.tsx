@@ -36,7 +36,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import type { SystemPhoto } from '@travelmemory/photo-source';
 import { gcj02ToWgs84 } from '@travelmemory/geo';
 
 import { createBaseMap, type CoordinateSystem, type MapController } from '../map/baseMap';
@@ -48,9 +47,24 @@ import {
   toLocationFixItems,
 } from '../../core/validate';
 
+/**
+ * 补点页需要的最小照片形状。
+ *
+ * 阶段 20：它的数据源从「照片数组」换成了「草稿里的照片」—— 用结构类型而不是
+ * 绑死 `SystemPhoto`，因为草稿存的是 `EditablePhoto`（有缩略图、没有原始字节，
+ * 原图在后端资产里，这里本来就只需要缩略图）。
+ */
+export interface LocatablePhoto {
+  id: string;
+  name: string;
+  thumbnailDataUrl: string;
+  lat?: number;
+  lng?: number;
+}
+
 export interface LocationEditorProps {
   /** 全部照片（含已定位的：它们提供初始视野参考）。 */
-  photos: SystemPhoto[];
+  photos: readonly LocatablePhoto[];
   /** 写回一张照片的坐标（WGS84）。父组件用 `applyLocation` 更新状态。 */
   onApply: (photoId: string, lat: number, lng: number) => void;
   /** 返回编辑页。「全部跳过」与「全部补完」走同一条出口。 */
@@ -204,7 +218,7 @@ export function LocationEditor({ photos, onApply, onExit }: LocationEditorProps)
           </p>
         </div>
         <button type="button" className="btn btn-ghost" onClick={onExit}>
-          全部跳过
+          跳过剩余
         </button>
       </header>
 

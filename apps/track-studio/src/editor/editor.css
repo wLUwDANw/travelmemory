@@ -1,0 +1,451 @@
+/** 编辑器样式（文字版列表 + 地图版画布），**与主题无关**。
+ *
+ * ## 为什么单独一个文件
+ *
+ * 阶段 18 这两个编辑器只服务深色独立版，样式写在 `theme-dark/styles.css` 里、
+ * 每条规则都带 `.theme-dark` 前缀。阶段 20 要让**浅色嵌入版**也用同一套编辑器
+ * （两个入口功能必须一致），继续留在主题文件里就只有两条路：
+ * 抄一份浅色样式，或者让浅色版套深色皮肤 —— 前者会分叉出第三份 UI，后者直接违背"适配宿主"。
+ *
+ * 所以：**结构归这里，颜色归主题**。本文件只读 `--ed-*` 变量，
+ * `theme-dark/styles.css` 与 `theme-light/styles.css` 各自给一组值。
+ *
+ * ## 变量清单（新增主题必须全部给值）
+ *
+ *   --ed-bg            页面底色
+ *   --ed-fg            主文字
+ *   --ed-muted         次要文字
+ *   --ed-line          分隔线 / 边框
+ *   --ed-surface       行 / 卡片的背景
+ *   --ed-surface-hover 行悬停背景
+ *   --ed-accent        强调色（站点序号、选中态、可点文字）
+ *   --ed-accent-ink    强调底色上的文字色
+ *   --ed-accent-soft   强调色的低透明度版本（焦点环）
+ *   --ed-danger        「未定位」等告警文字
+ *   --ed-marker-bg     地图上站点气泡的底色
+ *   --ed-marker-fg     气泡文字色
+ *
+ * ## 依赖的通用类
+ *
+ * `.btn` / `.btn-primary` / `.btn-ghost` 仍由各自主题提供 —— 这两个编辑器只是**使用者**，
+ * 重新定义按钮会让同一个应用里出现两种按钮。
+ */
+
+/* ── 外壳 ─────────────────────────────────────────────────────── */
+
+.editor,
+.canvas-editor {
+  /* `fixed` 而不是 `absolute`：浅色嵌入版的根容器没有 `position: relative`，
+     `absolute` 会挂到初始包含块上，长列表滚动时整块不跟手。fixed 的语义就是"铺满视口"，
+     两个主题、iframe 内外都一致。 */
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ed-bg);
+  color: var(--ed-fg);
+  /* 浅色嵌入版里这个编辑器挂在 `.theme-light` 下，字体要跟宿主一致而不是浏览器默认 */
+  font-family: var(--font-sans, inherit);
+}
+
+.editor-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--ed-line);
+  /* 工具栏永远在最上层：画布的站点气泡是绝对定位，不设 z 会被盖住 */
+  position: relative;
+  z-index: 2;
+  background: var(--ed-bg);
+}
+
+.editor-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  color: var(--ed-muted);
+  /* 站点多、名字长时不要让标题把按钮挤出去 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.editor-hint {
+  margin: 0;
+  padding: 10px 18px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ed-muted);
+  border-bottom: 1px solid var(--ed-line);
+  background: var(--ed-bg);
+}
+
+.editor-empty {
+  margin: 0;
+  padding: 28px 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ed-muted);
+}
+
+/* ── 文字版：天 → 站的行 ──────────────────────────────────────── */
+
+.editor-days {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px;
+}
+
+.editor-day {
+  margin-bottom: 22px;
+}
+
+.editor-day-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ed-muted);
+}
+
+.editor-day-count {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+}
+
+.editor-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 132px auto;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--ed-line);
+  border-radius: 6px;
+  background: var(--ed-surface);
+  cursor: grab;
+}
+
+.editor-row:hover {
+  background: var(--ed-surface-hover);
+}
+
+.editor-row:active {
+  cursor: grabbing;
+}
+
+/* 没有位置：虚线边框。不是禁用 —— 改名/删除/调序都还能用（见 ListEditor 文件头） */
+.editor-row--unplaced {
+  border-style: dashed;
+}
+
+.editor-thumb {
+  width: 64px;
+  height: 48px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--ed-surface-hover);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: var(--ed-muted);
+}
+
+.editor-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.editor-main {
+  min-width: 0;
+}
+
+.editor-name {
+  width: 100%;
+  padding: 6px 8px;
+  font-size: 13px;
+  font-family: inherit;
+  color: var(--ed-fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+
+.editor-name:hover,
+.editor-name:focus {
+  border-color: var(--ed-line);
+  outline: none;
+}
+
+.editor-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--ed-muted);
+}
+
+.editor-unplaced {
+  color: var(--ed-danger);
+}
+
+.editor-manual {
+  color: var(--ed-accent);
+}
+
+.editor-transport {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--ed-muted);
+}
+
+/* 交通下拉：两套主题共用，所以不带主题前缀。原定义在 theme-dark，浅色版从来没有过 */
+.transport-select,
+.editor-transport select {
+  width: 100%;
+  padding: 5px 6px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--ed-fg);
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line);
+  border-radius: 4px;
+}
+
+.transport-select:focus,
+.editor-transport select:focus {
+  outline: none;
+  border-color: var(--ed-accent);
+}
+
+.editor-row-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.editor-photos {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.editor-photo {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.editor-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.editor-photo-remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  line-height: 1;
+  font-size: 11px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.6);
+  border: 0;
+  cursor: pointer;
+}
+
+/* ── 地图版：画布 + 站点气泡 ──────────────────────────────────── */
+
+.canvas-stage {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+}
+
+.canvas-map {
+  position: absolute;
+  inset: 0;
+}
+
+.canvas-lines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.stop-marker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 3px;
+  font-size: 11px;
+  color: var(--ed-marker-fg);
+  background: var(--ed-marker-bg);
+  border: 1px solid var(--ed-line);
+  border-radius: 999px;
+  cursor: grab;
+  white-space: nowrap;
+  touch-action: none;
+}
+
+.stop-marker:active {
+  cursor: grabbing;
+}
+
+.stop-marker--active {
+  border-color: var(--ed-accent);
+  box-shadow: 0 0 0 2px var(--ed-accent-soft);
+}
+
+.stop-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--ed-accent);
+  color: var(--ed-accent-ink);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.canvas-inspector {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--ed-line);
+  font-size: 12px;
+  color: var(--ed-fg);
+  position: relative;
+  z-index: 2;
+  background: var(--ed-bg);
+}
+
+/* ── 画布空态 ─────────────────────────────────────────────────── */
+
+.canvas-empty {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(320px, 80%);
+  padding: 20px 22px;
+  text-align: center;
+  color: var(--ed-fg);
+  background: var(--ed-marker-bg);
+  border: 1px solid var(--ed-line);
+  border-radius: 10px;
+  /* 气泡在画布之上，但不吃事件 —— 空态下面那层画布还要能点（点了就放站） */
+  pointer-events: none;
+}
+
+.canvas-empty .canvas-empty-title {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.canvas-empty p {
+  margin: 0 0 10px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--ed-muted);
+}
+
+.canvas-empty .btn {
+  /* 按钮是整块区域里唯一要能点的东西 */
+  pointer-events: auto;
+}
+
+/* 提示行里的小按钮：贴着文字走，不占一整行 */
+.editor-inline-btn {
+  margin-left: 8px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--ed-accent);
+  background: transparent;
+  border: 1px solid var(--ed-line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.editor-inline-btn:hover {
+  border-color: var(--ed-accent);
+}
+
+/* ── 站点钉子上的照片封面（阶段 20） ─────────────────────────── */
+
+/*
+ * 有缩略图时，钉子里显示照片本身，序号缩成右下角的小圆点。
+ *
+ * 为什么值得做：画布上原来只有"3"「乌镇」这样的文字气泡，用户要读完字才知道
+ * 哪个是哪个；照片一放上去，扫一眼就能认出站在哪。没有照片的站仍然用序号 ——
+ * 编号顺序是它唯一的身份，不能省。
+ */
+.stop-thumb {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  overflow: visible;
+}
+
+.stop-thumb img {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+
+.stop-thumb-index {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--ed-marker-bg);
+  background: var(--ed-accent);
+  color: var(--ed-accent-ink);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+}

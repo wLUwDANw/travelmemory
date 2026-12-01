@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -103,7 +104,45 @@ async def update_photo_location(
     return photo
 
 
+async def update_photo_time(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    photo_id: uuid.UUID,
+    taken_at: datetime,
+) -> Photo | None:
+    """给一张照片补拍摄时间。找不到（或不属于该用户）时返回 `None`。
+
+    ## 两个时间列怎么填（这是本函数唯一需要想清楚的事）
+
+      - `taken_at`：**时刻**。带时区 → 换算成 UTC；不带时区 → 原样加 UTC
+        （与 `photo_import.parse_exif` 的退化策略一致：宁可明确地不精确）。
+      - `taken_at_local`：**墙钟**。带时区 → 取输入里的当地墙钟（不换算）；
+        不带时区 → 与 `taken_at` 同一个值。
+
+    "按天聚合只认 `taken_at_local`"（见 `photo_import` 模块头）。所以带 `+08:00`
+    的包写成 09:00 的墙钟、01:00Z 的时刻，行程分组才不会跑到前一天去。
+
+    调用方负责提交事务。
+    """
+    photo = await session.get(Photo, photo_id)
+    if photo is None or photo.user_id != user_id:
+        return None
+
+    if taken_at.tzinfo is None:
+        # 无时区：墙钟即事实，UTC 退化为"同一串数字"
+        photo.taken_at = taken_at.replace(tzinfo=UTC)
+        photo.taken_at_local = taken_at
+    else:
+        photo.taken_at = taken_at.astimezone(UTC)
+        # 保留输入里表达的当地墙钟（`astimezone` 之前的值）
+        photo.taken_at_local = taken_at.replace(tzinfo=None)
+    await session.flush()
+    return photo
+
+
 __all__ = [
     "list_user_photos",
     "update_photo_location",
+    "update_photo_time",
 ]

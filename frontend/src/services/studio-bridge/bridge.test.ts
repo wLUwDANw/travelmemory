@@ -13,7 +13,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectTransferables, createStudioBridge } from './bridge';
-import type { StudioInitPayload } from './types';
+import {
+  isChildToHostMessage,
+  isHostToChildMessage,
+  type BridgeInitPayload,
+} from '@travelmemory/module-contract';
+import {
+  CHILD_TO_HOST_FIXTURES,
+  HOST_TO_CHILD_FIXTURES,
+} from '@travelmemory/module-contract/fixtures';
 
 /** 小应用的 origin（真实流程里从 `VITE_STUDIO_TRACK_URL` 取）。 */
 const TARGET = 'http://localhost:5174';
@@ -48,7 +56,7 @@ function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function photoPayload(id: string): StudioInitPayload {
+function photoPayload(id: string): BridgeInitPayload {
   return {
     photos: [
       {
@@ -105,7 +113,7 @@ describe('createStudioBridge —— 来源校验', () => {
     expect(onReady).toHaveBeenCalledTimes(1);
     expect(frame.postMessage).toHaveBeenCalledTimes(1);
     const [message, targetOrigin, transfer] = frame.postMessage.mock.calls[0] as [
-      { type: string; payload: StudioInitPayload },
+      { type: string; payload: BridgeInitPayload },
       string,
       Transferable[],
     ];
@@ -158,6 +166,26 @@ describe('createStudioBridge —— 子 → 父消息转发', () => {
     await flush();
 
     expect(onImportToMain).toHaveBeenCalledWith(journey);
+    bridge.dispose();
+  });
+
+  it('request-close 交给上层（宿主决定关哪一层）', async () => {
+    const frame = makeFrame();
+    const onRequestClose = vi.fn();
+    const bridge = createStudioBridge({
+      iframe: frame.iframe,
+      targetOrigin: TARGET,
+      handlers: { onReady: () => ({}), onRequestClose },
+    });
+
+    dispatch({ type: 'request-close' }, TARGET, frame.contentWindow);
+    await flush();
+
+    expect(onRequestClose).toHaveBeenCalledTimes(1);
+    // 带载荷的类型不该被误判成 request-close
+    dispatch({ type: 'close' }, TARGET, frame.contentWindow);
+    await flush();
+    expect(onRequestClose).toHaveBeenCalledTimes(1);
     bridge.dispose();
   });
 
@@ -319,5 +347,44 @@ describe('collectTransferables', () => {
   it('没有 photos 时返回空数组', () => {
     expect(collectTransferables({})).toEqual([]);
     expect(collectTransferables({ identity: undefined, trips: [] })).toEqual([]);
+  });
+});
+
+describe('共享契约 fixtures（阶段 17）', () => {
+  it('宿主实际发出的 init 能通过契约信封校验', async () => {
+    const frame = makeFrame();
+    const init = HOST_TO_CHILD_FIXTURES[0];
+    if (init.type !== 'init') throw new Error('fixture 第一条必须是 init');
+    const bridge = createStudioBridge({
+      iframe: frame.iframe,
+      targetOrigin: TARGET,
+      handlers: { onReady: () => init.payload },
+    });
+
+    dispatch({ type: 'ready' }, TARGET, frame.contentWindow);
+    await flush();
+
+    expect(frame.postMessage).toHaveBeenCalledTimes(1);
+    const sent = frame.postMessage.mock.calls[0][0];
+    expect(isHostToChildMessage(sent)).toBe(true);
+    expect((sent as { type: string }).type).toBe('init');
+    // 版本写在信封顶层（不在 payload 里）：子应用要在解析照片前就能拒绝
+    expect((sent as { protocol: number }).protocol).toBe(3);
+    bridge.dispose();
+  });
+
+  it('宿主能识别全部父 → 子 golden 消息（含 photos-update）', () => {
+    // 只断言自己发出的 init 是不够的：`photos-update` 分支若被改坏，
+    // 宿主仍然会把它发出去，子应用侧才会静默失败。这条断言让宿主也一起红。
+    expect(HOST_TO_CHILD_FIXTURES.length).toBeGreaterThan(1);
+    for (const message of HOST_TO_CHILD_FIXTURES) {
+      expect(isHostToChildMessage(message)).toBe(true);
+    }
+  });
+
+  it('宿主能识别全部子 → 父 golden 消息', () => {
+    for (const message of CHILD_TO_HOST_FIXTURES) {
+      expect(isChildToHostMessage(message)).toBe(true);
+    }
   });
 });

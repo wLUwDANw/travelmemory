@@ -6,7 +6,13 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { importPhotos, listPhotos, patchPhotoLocation, setPhotosApi } from './photos';
+import {
+  importPhotos,
+  listPhotos,
+  patchPhotoLocation,
+  patchPhotoTime,
+  setPhotosApi,
+} from './photos';
 import {
   assignTripPhotos,
   deleteTrip,
@@ -94,7 +100,7 @@ describe('importPhotos', () => {
 
     // 即使后端（旧版本）还带了 trip_ids，客户端也不再往外传 ——
     // 否则前端会继续写"导入后刷新行程"的死代码
-    expect(result.tripIds).toEqual([]);
+    expect('tripIds' in result).toBe(false);
   });
 
   it('请求打到 {baseUrl}/api/v1/photos/import', async () => {
@@ -453,5 +459,39 @@ describe('removeTripPhoto', () => {
     );
     await removeTripPhoto('t/1', 'p 9', { baseUrl: BASE, fetchImpl });
     expect(fetchImpl.mock.calls[0][0]).toBe('http://api.test/api/v1/trips/t%2F1/photos/p%209');
+  });
+});
+
+describe('patchPhotoTime —— 补拍摄时间（P19-3）', () => {
+  it('PATCH /photos/{id}/time，body 只带 taken_at', async () => {
+    const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        method: init?.method,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      return jsonResponse({ id: 'p1', taken_at: '2025-10-04T01:30:00+00:00', taken_at_local: '2025-10-04T09:30:00' });
+    }) as typeof fetch;
+
+    const result = await patchPhotoTime('p1', '2025-10-04T09:30:00+08:00', {
+      baseUrl: 'http://api.test',
+      fetchImpl,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('http://api.test/api/v1/photos/p1/time');
+    expect(calls[0].method).toBe('PATCH');
+    expect(calls[0].body).toEqual({ taken_at: '2025-10-04T09:30:00+08:00' });
+    expect(result.id).toBe('p1');
+  });
+
+  it('404 → 中文错误，不把 detail 直接抛给用户', async () => {
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ detail: '照片不存在' }), { status: 404 })) as typeof fetch;
+
+    await expect(
+      patchPhotoTime('missing', '2025-10-04T09:30:00Z', { baseUrl: '', fetchImpl }),
+    ).rejects.toThrow(/照片不存在/);
   });
 });

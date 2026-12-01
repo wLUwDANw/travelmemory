@@ -590,13 +590,15 @@ export function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.
       <canvas className="stage-canvas" ref={canvasRef} />
 
       <div className="stage-top">
+        {/* 阶段 20：返回从右上移到左上，并按统一文案写成「← 返回」。
+            右上那个位置和「导出视频」在同一视觉带里，用户会当成导出的一部分。 */}
+        <button type="button" className="btn btn-tiny" onClick={onBack}>
+          ← 返回
+        </button>
         <div className="stage-title">
           <strong>{journey.title}</strong>
           <span>{journey.subtitle}</span>
         </div>
-        <button type="button" className="btn btn-tiny" onClick={onBack}>
-          返回调整
-        </button>
       </div>
 
       {fallback ? (

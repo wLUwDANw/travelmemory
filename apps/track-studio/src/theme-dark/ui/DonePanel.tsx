@@ -25,7 +25,19 @@ export interface DonePanelProps {
   onDownload: () => void;
   /** 下载已签名的 `journey.json`（`<a download>` 落盘，不上传）。 */
   onExportJson: () => void;
+  /**
+   * 下载行程导览图（PNG）。`null` = 这次没有可画的草稿（少于两张带坐标照片）。
+   * 阶段 18 / W18-5：视频是次要出口，图片是主出口。
+   */
+  onExportImage: (() => void) | null;
   onReplay: () => void;
+  /**
+   * 回编辑器继续改（阶段 20）。
+   *
+   * 之前在完成页只有「重新播放」与「关闭」：想改一站的位置只能关掉重来，
+   * 而深色版的草稿是内存态，关掉就真没了。视频已经录好，回编辑不丢东西。
+   */
+  onBackToEdit: () => void;
   onClose: () => void;
 }
 
@@ -36,7 +48,9 @@ export function DonePanel({
   signerPubkey,
   onDownload,
   onExportJson,
+  onExportImage,
   onReplay,
+  onBackToEdit,
   onClose,
 }: DonePanelProps): JSX.Element {
   return (
@@ -61,6 +75,9 @@ export function DonePanel({
         )}
 
         <div className="done-actions">
+          <button type="button" className="btn btn-ghost" onClick={onBackToEdit}>
+            ← 返回编辑
+          </button>
           <button type="button" className="btn btn-primary" disabled={!videoUrl} onClick={onDownload}>
             下载视频
           </button>
@@ -72,6 +89,19 @@ export function DonePanel({
             title="导出签名后的 journey.json（只写到本机，不上传）"
           >
             导出轨迹 JSON（已签名）
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={onExportImage === null}
+            onClick={() => onExportImage?.()}
+            title={
+              onExportImage === null
+                ? '这次没有可画的行程（至少两张带坐标照片）'
+                : '导出一张 PNG 导览图（缩略图 + 连线 + 省界，只写到本机）'
+            }
+          >
+            下载行程图
           </button>
           <button type="button" className="btn" onClick={onReplay}>
             重新播放

@@ -58,7 +58,7 @@ start-dev.bat check    :: 只体检：虚拟环境 / node_modules / 5432 / 四�
 | 检索指标 | `make eval` | 输出 Recall@5 / MRR |
 | 生成指标 | `python -m app.agent.eval.runner --full` | 引用率 1.00、拒答正确 1.00 |
 | 归因对比 | `make eval-compare` | 按 prompt_version / embedding_model 输出对比表 |
-| 单元测试 | `make test` + `npm run test` | 后端 643 / 前端 954 全绿（CI 另起 Postgres，不跳过 DB 用例） |
+| 单元测试 | `make test` + `npm run test` | 后端 651 / 前端 1095 全绿（任一小工作区红，整体即红） |
 
 **阶段 1 已在阶段 0 之上跑通**（照片 → caption → 日文档），验证命令：
 
@@ -308,6 +308,7 @@ packages/
   trail/    轨迹回放内核：样条、里程、路段、相机、Canvas 渲染（纯逻辑，不含 React）
   journey-transfer/ 旅程包的导入/导出线格式（与后端 `journeyToTrip` 对应）
   photo-source/     照片来源抽象（系统相册 / 文件选择器），小应用共用
+  module-contract/  宿主 ↔ 小应用的消息契约 / 模块清单 / 照片形状（唯一一份）
 backend/app/
   api/ 接口层        schemas/ 接口契约      services/ 业务层
   agent/ Agent 运行时（pipeline / graph / rag / memory / eval / prompts）
@@ -319,7 +320,7 @@ deploy/     Nginx 与生产 Compose
 tools/      真机验收工具：帧率曲线 / 回放与卡片复验 / CPU profile / 地图三处出图
             （都自包含，会自己拉起预览 + 无头浏览器；不参与构建与部署，别和 backend/app/tools 混了）
 docs/
-  stages/   阶段复盘与原理讲解（stage0~16）
+  stages/   阶段复盘与原理讲解（stage0~20）
   images/   验收截图
   design/   设计稿与提案      archive/ 历史文档
 ```
@@ -328,9 +329,9 @@ docs/
 
 ```bash
 npm install            # 同时装好 frontend / apps/* / packages/*
-npm run typecheck      # 全部工作区的类型检查
-npm run test           # 全部工作区的测试（当前 954 条）
-npm run check:boundaries   # 跨工作区依赖边界（阶段 16 新增，CI 也跑）
+npm run typecheck      # 全部工作区的类型检查（串行，任一失败即整体失败）
+npm run test           # 全部工作区的测试（当前 1095 条，同上）
+npm run check:boundaries   # 跨工作区依赖边界 + 守卫自测（阶段 16 起进 CI）
 python tools/check_stage_index.py       # 阶段索引一致性
 python tools/gen_semantic_tags.py --check  # 语义标签生成物是否最新
 ```

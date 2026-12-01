@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   isAmapReady,
+  loadAmap,
   loadAmapScript,
   resetAmapLoaderForTest,
   type AmapNamespaceLike,
@@ -182,9 +183,44 @@ describe('失败与重试', () => {
     vi.useRealTimers();
   });
 
-  it('script 报了 onload 但 window.AMap 没出现 → reject（key 可能无效）', async () => {
-    const p = loadAmapScript({ key: 'k' });
+  it('script 报了 onload 但 window.AMap 没出现 → reject、移除死标签、换 key 能重试', async () => {
+    const p = loadAmapScript({ key: 'bad-key' });
     inserted()?.dispatchEvent(new Event('load'));
     await expect(p).rejects.toThrow('window.AMap 未定义');
+
+    // 关键：标签必须被移除。否则下一次会复用一个 onload 已经触发过的 script，
+    // 事件不会再响，用户只能等到超时（阶段 17 修的就是这个 bug）。
+    expect(inserted()).toBeNull();
+
+    const retry = loadAmapScript({ key: 'good-key' });
+    const script = inserted();
+    expect(script).not.toBeNull();
+    expect(script!.src).toContain('good-key');
+    Reflect.set(window, 'AMap', fakeNs);
+    script!.dispatchEvent(new Event('load'));
+    await expect(retry).resolves.toBe(fakeNs);
+  });
+});
+
+describe('loadAmap：失败策略', () => {
+  it('默认（throw）与 loadAmapScript 一致：缺 key 直接 reject', async () => {
+    await expect(loadAmap({ key: '' })).rejects.toThrow('未配置高德');
+  });
+
+  it('failure=null：缺 key 折成 null，不抛错', async () => {
+    await expect(loadAmap({ key: '', failure: 'null' })).resolves.toBeNull();
+  });
+
+  it('failure=null：onload 无 SDK 也返回 null，并清理死标签', async () => {
+    const p = loadAmap({ key: 'bad', failure: 'null' });
+    inserted()?.dispatchEvent(new Event('load'));
+    await expect(p).resolves.toBeNull();
+    expect(inserted()).toBeNull();
+  });
+
+  it('成功时原样返回命名空间', async () => {
+    const p = loadAmap({ key: 'k', failure: 'null' });
+    fireLoad();
+    await expect(p).resolves.toBe(fakeNs);
   });
 });

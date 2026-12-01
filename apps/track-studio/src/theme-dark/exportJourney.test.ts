@@ -18,6 +18,9 @@ import {
   verifyJourneyFile,
 } from './exportJourney';
 import { buildJourneyBundle } from '../core/journeyBuild';
+import { draftFromSystemPhotos } from '../core/editorModel';
+import { planJourneyImage } from '../core/imageExport';
+import { DEMO_TRIPS } from './data/demoJourneys';
 import type { SystemPhoto } from '@travelmemory/photo-source';
 
 /** 固定测试种子（仅测试用，绝不用于真实身份）。 */
@@ -168,5 +171,19 @@ describe('demoPhotosForExport —— 演示线适配', () => {
     // 原图字节永远不进 journey.json；这里给的是空 buffer
     expect(result.bytes.byteLength).toBe(0);
     expect(bytesToHex(new Uint8Array(0))).toBe('');
+  });
+});
+
+
+describe('演示线 → 导出草稿（P4）', () => {
+  it('演示照片能折成 ≥2 站的草稿，plan 非空（完成页按钮因此可用）', () => {
+    const trip = DEMO_TRIPS[0];
+    const draft = draftFromSystemPhotos(demoPhotosForExport(trip.photos));
+    expect(draft.stops.length).toBeGreaterThanOrEqual(2);
+
+    const plan = planJourneyImage(draft);
+    expect(plan).not.toBeNull();
+    expect(plan!.stops.length).toBeGreaterThanOrEqual(2);
+    expect(plan!.lines.length).toBe(plan!.stops.length - 1);
   });
 });

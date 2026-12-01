@@ -32,6 +32,7 @@ import { fromBase64 } from '../../utils/base64';
 import {
   importPhotos,
   patchPhotoLocation,
+  patchPhotoTime,
   type ImportPhotosResult,
 } from '../../services/api/photos';
 import { assignTripPhotos, createTrip, type TripView } from '../../services/api/trips';
@@ -74,12 +75,29 @@ export interface JourneyImportResult {
 }
 
 /** 可注入的依赖（**只用于单测**；默认走 `services/api` 的真实实现）。 */
+/** 缩略图缓存最小接口（与 `NativeBridge.thumbs` 的三参签名一致）。 */
+export interface JourneyImportThumbs {
+  put(assetId: string, maxEdge: number, bytes: ArrayBuffer): Promise<void>;
+}
+
 export interface JourneyImportDeps {
   importPhotos?: typeof importPhotos;
   createTrip?: typeof createTrip;
   assignTripPhotos?: typeof assignTripPhotos;
   patchPhotoLocation?: typeof patchPhotoLocation;
+  /** 补拍摄时间（阶段 19 / P19-3）：journey 包里带了 `photos[].takenAt` 时写回。 */
+  patchPhotoTime?: typeof patchPhotoTime;
+  /**
+   * 本机缩略图缓存（阶段 18 补做 / P18-1）。
+   *
+   * 普通导入走 `TripDrawer` 的 `thumbs.put`，导回这条路以前**没有注入点** ——
+   * 结果是照片进了库、缩略图却没进缓存：相册显示 E-10 占位图，轨迹演示跳图。
+   */
+  thumbs?: JourneyImportThumbs;
 }
+
+/** 缓存 key 由 `(assetId, maxEdge)` 决定：必须与 `MapPage` 的 `THUMB_MAX_EDGE` 同值。 */
+const THUMB_MAX_EDGE = 256;
 
 
 /**
@@ -228,7 +246,7 @@ export function planJourneyImport(journey: unknown): JourneyImportPlan {
   }
 
   // `days[0].date` 已随计划带出（`startedOn`），由 `createTrip` 写进行程；
-  // `photos[].takenAt` 仍然无处安放：后端没有"给已入库照片改拍摄时间"的接口。
+  // `photos[].takenAt` 由阶段 19 的 `/photos/{id}/time` 写回（见主流程）。
   // TODO(歧义): `caption` 同样无处安放（没有 caption 写接口），计划里保留字段但不提交。
   return { title, startedOn, photos, droppedPhotos };
 }
@@ -254,6 +272,7 @@ function toFile(planPhoto: JourneyPhotoPlan): File {
  *   用户丢掉另外九张。
  * - **一张都没成功**：抛「没有可导入的照片」。此时**不建空行程**：
  *   界面上多出一条没有照片的旅程，用户只会以为是 bug。
+ * - **缩略图缓存失败**：吞掉并继续。照片已经进库，缓存只影响列表里的缩略图。
  * - **建行程失败**：直接抛（已上传的照片留在照片库里，不会丢；下次导入会因 hash
  *   去重变成 duplicates，由 `skipped` 反映）。
  * - **挂照片失败**：抛。此时行程已建好但没有照片，属于真实的部分失败，
@@ -271,6 +290,8 @@ export async function importJourneyToMain(
   const createTripImpl = deps.createTrip ?? createTrip;
   const assignTripPhotosImpl = deps.assignTripPhotos ?? assignTripPhotos;
   const patchPhotoLocationImpl = deps.patchPhotoLocation ?? patchPhotoLocation;
+  const thumbsImpl = deps.thumbs;
+  const patchPhotoTimeImpl = deps.patchPhotoTime ?? patchPhotoTime;
 
   const photoIds: string[] = [];
   /** 成功入库且带坐标的照片：**挂行程之前**补标，否则 trip_item 快照里是 null。 */
@@ -304,6 +325,33 @@ export async function importJourneyToMain(
     }
 
     photoIds.push(photoId);
+
+    // 缩略图写本机缓存：失败**不阻塞**导回（缓存是显示优化，不是数据完整性）。
+    // 用导回包里自带的 JPEG 字节，不重新解码原图 —— 包里只有缩略图，没有原图。
+    if (thumbsImpl) {
+      try {
+        const comma = planPhoto.dataUrl.indexOf(',');
+        const bytes = fromBase64(planPhoto.dataUrl.slice(comma + 1));
+        if (bytes.length > 0) {
+          const buffer = new ArrayBuffer(bytes.byteLength);
+          new Uint8Array(buffer).set(bytes);
+          await thumbsImpl.put(photoId, THUMB_MAX_EDGE, buffer);
+        }
+      } catch {
+        // 配额满 / IndexedDB 不可用：照片仍然导入成功，只是列表里会显示占位图
+      }
+    }
+
+    // 拍摄时间必须在**挂行程之前**写：`trip_item.taken_at` 是挂载那一刻的快照
+    // （`services/trip_service.py` 的 assign 会读 `photo.taken_at`）。
+    if (typeof planPhoto.takenAt === 'string' && planPhoto.takenAt.length > 0) {
+      try {
+        await patchPhotoTimeImpl(photoId, planPhoto.takenAt);
+      } catch {
+        // best-effort：时间写不进去不影响导回，只是列表里显示"拍摄时间未知"
+      }
+    }
+
     if (typeof planPhoto.lat === 'number' && typeof planPhoto.lng === 'number') {
       pendingLocations.push({ photoId, lat: planPhoto.lat, lng: planPhoto.lng });
     }

@@ -53,11 +53,16 @@ async function bootstrap(): Promise<void> {
   //  - 嵌入版跑在 iframe 里、且底图要联网，缓存应用壳没有收益，只会让主应用的
   //    "换一版"变得不可控，所以 embed 入口不注册。
   if (kind === 'standalone' && isProd() && 'serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
+    const register = (): void => {
       navigator.serviceWorker.register('/sw.js').catch(() => {
         /* 注册失败不影响使用：离线能力是第二层证据，不是前置条件 */
       });
-    });
+    };
+    // **不能只挂 `load` 监听**：这个模块本身是 `await import(...)` 之后才跑到的，
+    // 首屏 chunk 慢一点时 `load` 已经烧过，监听器永远不会触发（阶段 18 补做实测：
+    // preview 下 `getRegistrations()` 恒为 0，离线证据直接跑不出来）。
+    if (document.readyState === 'complete') register();
+    else window.addEventListener('load', register, { once: true });
   }
 }
 

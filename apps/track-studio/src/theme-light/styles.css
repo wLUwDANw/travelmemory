@@ -39,6 +39,23 @@
   --danger: #b42318;
   --radius: 10px;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* 编辑器配色（阶段 20）：结构在 `src/editor/editor.css`，两个主题各给一组值。
+     浅色版要「功能跟深色一致、配色跟主应用一致」，所以这些值对齐上面的 token，
+     而不是照抄深色那一套。 */
+  --ed-bg: var(--bg);
+  --ed-fg: var(--text);
+  --ed-muted: var(--text-dim);
+  --ed-line: var(--line);
+  --ed-surface: var(--panel);
+  --ed-surface-hover: var(--bg-soft);
+  --ed-accent: var(--accent);
+  --ed-accent-ink: #ffffff;
+  --ed-accent-soft: rgba(14, 123, 181, 0.2);
+  --ed-danger: var(--danger);
+  --ed-marker-bg: rgba(255, 255, 255, 0.94);
+  --ed-marker-fg: var(--text);
+  --font-sans: -apple-system, 'Segoe UI', 'Noto Sans SC', system-ui, sans-serif;
 }
 
 .theme-light,

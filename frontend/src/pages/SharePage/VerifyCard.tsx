@@ -19,7 +19,7 @@
  * - 全程无网络：`unpackForViewer` 只吃本地字节，底部 Alert 明确写出这一点。
  */
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CircleAlert, CircleCheck, CircleX, Loader2, ShieldCheck, Upload } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '../../components/ui/alert';
@@ -69,8 +69,20 @@ export function VerifyCard({ cred, externalResult, onVerified }: VerifyCardProps
   const [readError, setReadError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  /**
+   * 导入区换了文件 → 本卡片上一次的手动结果必须作废。
+   *
+   * 不做这一步的话，`local ?? externalResult` 会让"先手动验过一个坏文件、
+   * 再从导入区导入一个好文件"继续显示坏文件的结论 —— 用户看到的是旧结论。
+   */
+  useEffect(() => {
+    if (externalResult) setLocal(null);
+  }, [externalResult]);
+
   /** 本卡片自己解析出的结果优先；没有时沿用导入区的结论（同一个包，结论必然一致）。 */
   const result = local ?? externalResult ?? null;
+  /** 导入区已经给出结论：这时**不再**摆第二个选文件入口（两个入口 = 两份可能不一致的结论）。 */
+  const usingExternal = Boolean(externalResult) && local === null;
   const verification = buildVerificationView(result);
 
   const verifyFile = useCallback(
@@ -113,6 +125,17 @@ export function VerifyCard({ cred, externalResult, onVerified }: VerifyCardProps
       </CardHeader>
 
       <CardContent className="space-y-4">
+        {usingExternal && (
+          <div className="rounded-lg border bg-muted/20 p-3">
+            <p className="text-sm font-medium">已使用导入区解出的信物</p>
+            <p className="text-xs text-muted-foreground">
+              换一个文件重新导入时，这里的结论会自动跟着更新。上传功能仍保留：清空导入区后可以单独验证任意文件。
+            </p>
+          </div>
+        )}
+
+        {!usingExternal && (
+        <>
         <div
           onDragOver={(event) => {
             event.preventDefault();
@@ -168,6 +191,8 @@ export function VerifyCard({ cred, externalResult, onVerified }: VerifyCardProps
             </p>
           )}
         </div>
+        </>
+        )}
 
         {readError && (
           <Alert variant="destructive">

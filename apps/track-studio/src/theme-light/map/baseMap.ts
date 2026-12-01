@@ -13,7 +13,7 @@
 
 import { invMercX, invMercY, mercX, mercY } from '@travelmemory/geo';
 import { analyticProjection, TILE_SIZE, type Projection } from '@travelmemory/trail';
-import { loadAmapScript } from '@travelmemory/amap-loader';
+import { loadAmap as loadAmapWithPolicy } from '@travelmemory/amap-loader';
 
 export type MapKind = 'amap' | 'fallback';
 export type CoordinateSystem = 'gcj02' | 'wgs84';
@@ -118,20 +118,21 @@ export function loadAmap(): Promise<AMapNamespace | null> {
     return Promise.resolve(null);
   }
 
-  return loadAmapScript<AMapNamespace>({
+  return loadAmapWithPolicy<AMapNamespace>({
     key,
     securityJsCode: readEnvSecurityCode(),
     timeoutMs: LOAD_TIMEOUT_MS,
-  }).then(
-    (namespace) => {
+    // Track Studio 的策略：失败折成 null，由控制器画降级格网
+    failure: 'null',
+  }).then((namespace) => {
+    if (namespace) {
       failedAt = 0;
       return namespace;
-    },
-    () => {
-      failedAt = Date.now();
-      return null;
-    },
-  );
+    }
+    // 冷却重试是宿主策略，共享层不猜：超时只代表这一次没加载完
+    failedAt = Date.now();
+    return null;
+  });
 }
 
 /* ── 控制器 ──────────────────────────────────────────────────── */

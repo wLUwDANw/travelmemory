@@ -32,7 +32,7 @@
 
 import {
   isAmapReady as isLoaderReady,
-  loadAmapScript,
+  loadAmap as loadAmapWithPolicy,
   resetAmapLoaderForTest as resetLoaderForTest,
 } from '@travelmemory/amap-loader';
 
@@ -92,10 +92,12 @@ export function isAmapReady(): boolean {
  * @throws key 为空、脚本加载超时（15s）、`window.AMap` 未定义、脚本 onerror
  */
 export function loadAmap(jsKey: string, securityCode = ''): Promise<AmapNamespace> {
-  return loadAmapScript<AmapNamespace>({
+  return loadAmapWithPolicy<AmapNamespace>({
     key: jsKey,
     securityJsCode: securityCode,
     timeoutMs: LOAD_TIMEOUT_MS,
+    // 主应用的策略：失败抛给 UI（显示「未配置 Key」占位卡），不静默降级
+    failure: 'throw',
   });
 }
 

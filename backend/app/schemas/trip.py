@@ -130,6 +130,29 @@ class PhotoLocationUpdate(BaseModel):
     lng: float = Field(ge=-180, le=180, description="WGS84 经度")
 
 
+class PhotoTimeUpdate(BaseModel):
+    """`PATCH /api/v1/photos/{id}/time` 的入参：给已入库照片补拍摄时间。
+
+    ## 为什么只收一个 `taken_at`
+
+    `Photo` 有两个时间列：`taken_at`（UTC，tz-aware）与 `taken_at_local`（当地墙钟，
+    naive）。**客户端只该提供它真正知道的那一个**：journey 包里的 `photos[].takenAt`
+    是 ISO 时间戳（带偏移就是真实时刻，不带偏移就是"墙钟即事实"）。
+    让客户端同时传两个，等于允许它编一个自相矛盾的组合。
+
+    两个列的推导规则见 `services/photo_library.update_photo_time`。
+
+    ## 为什么允许不带时区
+
+    `journey-2026.1` 的 `takenAt` 来自发送方的 `Photo.taken_at`（UTC），通常带 `Z`；
+    但历史包/手改包可能只有墙钟。无时区时按**与 `photo_import` 相同的退化策略**：
+    把它当作 UTC 存进 `taken_at`，`taken_at_local` 保留同一个墙钟 ——
+    宁可让 UTC 明确地不精确，也不让它看起来精确但实际错了。
+    """
+
+    taken_at: datetime = Field(description="拍摄时刻（ISO 8601；带偏移则按真实时刻换算）")
+
+
 class TripPhotosAssign(BaseModel):
     """`POST /api/v1/trips/{id}/photos` 的入参：把一批照片关联进行程。
 

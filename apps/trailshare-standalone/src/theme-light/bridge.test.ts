@@ -7,11 +7,17 @@ import {
   PARENT_ORIGIN,
   allowedOrigins,
   initBridge,
+  requestClose,
   isEmbedded,
   parseBridgePhotos,
   sendToParent,
   targetOrigin,
 } from './bridge';
+import { isChildToHostMessage, isHostToChildMessage } from '@travelmemory/module-contract';
+import {
+  CHILD_TO_HOST_FIXTURES,
+  HOST_TO_CHILD_FIXTURES,
+} from '@travelmemory/module-contract/fixtures';
 
 function setEmbedded(value: boolean): void {
   window.history.replaceState(null, '', value ? '/?embedded=1' : '/');
@@ -68,10 +74,10 @@ describe('initBridge —— 嵌入模式', () => {
     expect(postMessage).toHaveBeenCalledTimes(1);
     expect(postMessage.mock.calls[0][0]).toEqual({ type: 'ready' });
 
-    dispatch({ type: 'init', payload: {} }, 'https://evil.example');
+    dispatch({ type: 'init', protocol: 3, payload: {} }, 'https://evil.example');
     expect(onInit).not.toHaveBeenCalled();
 
-    dispatch({ type: 'init', payload: { photos: [] } }, window.location.origin);
+    dispatch({ type: 'init', protocol: 3, payload: { photos: [] } }, window.location.origin);
     expect(onInit).toHaveBeenCalledTimes(1);
     cleanup();
   });
@@ -100,11 +106,12 @@ describe('initBridge —— 嵌入模式', () => {
     setEmbedded(true);
     const onInit = vi.fn();
     const cleanup = initBridge({ onInit, onPhotosUpdate: () => {} });
-    const identity = { privHex: '11'.repeat(32), pubkey: 'ed25519:deadbeef' };
+    const identity = { ed25519Priv: '11'.repeat(32), ed25519Pub: 'ed25519:deadbeef' };
 
     dispatch(
       {
         type: 'init',
+        protocol: 3,
         payload: { identity, photos: [{ id: 'p_1', name: 'a.jpg', bytes: new ArrayBuffer(8) }] },
       },
       window.location.origin,
@@ -124,7 +131,7 @@ describe('initBridge —— 嵌入模式', () => {
     const onInit = vi.fn();
     const cleanup = initBridge({ onInit, onPhotosUpdate: () => {} });
     cleanup();
-    dispatch({ type: 'init', payload: {} }, window.location.origin);
+    dispatch({ type: 'init', protocol: 3, payload: {} }, window.location.origin);
     expect(onInit).not.toHaveBeenCalled();
   });
 });
@@ -187,5 +194,86 @@ describe('?parentOrigin 覆盖（阶段 11：主应用 iframe 嵌入）', () => 
       expect(origins).toEqual([PARENT_ORIGIN, window.location.origin]);
       expect(bridge.targetOrigin()).toBe(window.location.origin);
     }
+  });
+});
+
+describe('共享契约 fixtures（阶段 17）', () => {
+  it('全部父 → 子 golden 消息都是合法信封，且照片能解析', () => {
+    for (const message of HOST_TO_CHILD_FIXTURES) {
+      expect(isHostToChildMessage(message)).toBe(true);
+      if (message.type === 'init') {
+        expect(parseBridgePhotos(message.payload.photos)).toHaveLength(1);
+      }
+      if (message.type === 'photos-update') {
+        expect(parseBridgePhotos(message.photos)).toHaveLength(1);
+      }
+    }
+  });
+
+  it('全部子 → 父 golden 消息都是合法信封', () => {
+    for (const message of CHILD_TO_HOST_FIXTURES) {
+      expect(isChildToHostMessage(message)).toBe(true);
+    }
+  });
+});
+
+describe('协议版本闸（P3）', () => {
+  it('旧版本 init：不注入任何数据，回 error 说明期望版本', () => {
+    setEmbedded(true);
+    const post = vi.spyOn(window.parent, 'postMessage');
+    const onInit = vi.fn();
+    const cleanup = initBridge({ onInit, onPhotosUpdate: () => {} });
+    post.mockClear();
+
+    dispatch({ type: 'init', protocol: 1, payload: {} }, window.location.origin);
+
+    expect(onInit).not.toHaveBeenCalled();
+    const sent = post.mock.calls.map((call) => call[0] as { type?: string; message?: string });
+    expect(
+      sent.some(
+        (message) =>
+          message.type === 'error' &&
+          (message.message ?? '').includes('协议版本不匹配（期望 3，收到 1）'),
+      ),
+    ).toBe(true);
+    cleanup();
+  });
+
+  it('缺 protocol 的 init 同样被拒（老宿主）', () => {
+    setEmbedded(true);
+    const post = vi.spyOn(window.parent, 'postMessage');
+    const onInit = vi.fn();
+    const cleanup = initBridge({ onInit, onPhotosUpdate: () => {} });
+    post.mockClear();
+
+    dispatch({ type: 'init', payload: {} }, window.location.origin);
+
+    expect(onInit).not.toHaveBeenCalled();
+    const sent = post.mock.calls.map((call) => call[0] as { type?: string });
+    expect(sent.some((message) => message.type === 'error')).toBe(true);
+    cleanup();
+  });
+});
+
+describe('requestClose —— 请宿主关掉这一层（阶段 20 / 协议 3）', () => {
+  it('嵌入时发出 request-close，返回 true', () => {
+    setEmbedded(true);
+    const post = vi.spyOn(window.parent, 'postMessage');
+    post.mockClear();
+
+    expect(requestClose()).toBe(true);
+    const sent = post.mock.calls.map((call) => call[0] as { type?: string });
+    expect(sent.some((message) => message.type === 'request-close')).toBe(true);
+    post.mockRestore();
+  });
+
+  it('独立打开时不发任何消息，返回 false（调用方据此走本地清空）', () => {
+    setEmbedded(false);
+    const post = vi.spyOn(window.parent, 'postMessage');
+    post.mockClear();
+
+    expect(requestClose()).toBe(false);
+    expect(post).not.toHaveBeenCalled();
+    post.mockRestore();
   });
 });

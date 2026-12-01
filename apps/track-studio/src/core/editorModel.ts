@@ -1,0 +1,665 @@
+/** 轨迹演示的**编辑真相源**（阶段 18）。
+ *
+ * ## 为什么是"展平的站点数组"，不是"天 → 站点"的嵌套
+ *
+ * 两种编辑器（文字列表 / 自由画布）共用同一份数据：
+ *
+ *   - 列表要按天分组显示，但它**只读** `date`，不拥有结构；
+ *   - 画布要按站点画点连线，它只关心坐标与顺序。
+ *
+ * 如果按 `days[].stops[]` 存，那么"把 A 站从第 1 天拖到第 2 天"就要同时改两层数组，
+ * 而且两份 UI 各自持有一份嵌套副本时，同步的边界会变得模糊。
+ * 展平之后只有一个数组，`date` + `order` 是**派生标签**（由 `normalize()` 维护），
+ * 拖动只是移动数组元素 + 重编号，不存在"跨层移动"。
+ *
+ * ## 为什么坐标分"照片自带"与"站点手动"两种
+ *
+ * 照片的 EXIF 坐标是**事实**；画布上点一下放的站点是**用户的决定**。
+ * 阶段 18 之前，`toTrailPhotos` 只看照片坐标，于是"在画布上拖动站点"这件事
+ * 无法表达（拖了也不动，因为照片有自己的坐标）。
+ *
+ * 这里定死优先级：**手动 > EXIF**。手动坐标一旦存在，它就是这一站所有照片的落点 ——
+ * 这正是"自由编排"的含义。没手动过的站点仍然逐张用照片自己的坐标，行为与阶段 17 一致。
+ *
+ * ## 为什么 `draftToTrailPhotos` 要重写时间戳
+ *
+ * `buildJourney` 内部会按 `takenAt` **重新排序**（`packages/trail/src/journey.ts`）。
+ * 也就是说：用户在列表里把第 3 站拖到第 1 站，如果只改数组顺序、不改时间，
+ * 轨迹还是按老时间走 —— 编辑等于无效。
+ *
+ * 所以导出时按**草稿顺序**重排时间：原本递增的站点保持原时刻（不动用户的真实数据），
+ * 只有当某一站的原始时间不晚于前一站时，才把整站平移到前一站之后。
+ * 这样"没动过的行程"时间戳逐字不变，"拖过的行程"顺序真的会变。
+ */
+
+import {
+  DEFAULT_TRANSPORT,
+  type Photo,
+  type TransportMode,
+} from '@travelmemory/trail';
+import type { SystemPhoto } from '@travelmemory/photo-source';
+import type { JourneyBundle } from '@travelmemory/journey-transfer';
+
+import { buildJourneyBundle } from './journeyBuild';
+import { parseTakenAt, placeNameFromFileName } from './photoImport';
+
+/** 一天的毫秒数（只用于把 `takenAt` 归到某一天）。 */
+const DAY_MS = 86_400_000;
+/** 相邻照片的最小时间间隔：保证"同一分钟拍的 10 张"也有稳定顺序。 */
+const STEP_MS = 60_000;
+/** 没有日期的站点排在最后用的哨兵（字典序大于任何 `YYYY-MM-DD`）。 */
+const NO_DATE = '9999-12-31';
+/** 本应用不采集标题，与 `App.tsx` 的默认值保持一致。 */
+export const DEFAULT_JOURNEY_TITLE = '我的旅程';
+
+export interface EditablePhoto {
+  id: string;
+  name: string;
+  thumbnailDataUrl: string;
+  /** ISO 字符串（与 `SystemPhoto` 一致），不是毫秒 —— 便于与 journey 包直接往返。 */
+  takenAt?: string;
+  /** WGS84。 */
+  lat?: number;
+  /** WGS84。 */
+  lng?: number;
+}
+
+export interface EditableStop {
+  id: string;
+  name: string;
+  /** `YYYY-MM-DD`；空串 = 日期未知（排最后）。 */
+  date: string;
+  /** 当天内序号，从 0 开始；由 `normalize()` 维护，不要手改。 */
+  order: number;
+  /** "上午"/"下午"之类，来自 journey 包，编辑器暂不编辑它，但要透传。 */
+  label?: string;
+  photos: EditablePhoto[];
+  /** 画布上手动放的站点（WGS84）。存在时**优先于**照片自带坐标。 */
+  manualLat?: number;
+  manualLng?: number;
+  /** 从这一站到下一站怎么走。站内多张照片不会各写一遍（见 `draftToTrailPhotos`）。 */
+  transportToNext: TransportMode;
+}
+
+export interface EditableJourney {
+  title: string;
+  stops: EditableStop[];
+}
+
+/** 导出给播放器的结果：能上轨迹的照片 + 被跳过的照片 id。 */
+export interface TrailPhotoReport {
+  photos: Photo[];
+  /** 没有坐标、也没手动放站的——**跳过而不是编造坐标**。 */
+  skippedIds: string[];
+}
+
+/* ── 小工具 ─────────────────────────────────────────────────── */
+
+function finite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/** 坐标是否可用（两个都必须是有限数）。 */
+export function hasCoordinate(lat?: number, lng?: number): boolean {
+  return finite(lat) && finite(lng);
+}
+
+/** 毫秒 → `YYYY-MM-DD`（UTC）。与 `journeyBuild.isoDateFromMs` 同一口径。 */
+export function dateFromMs(ms: number): string {
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** 排序键：没有日期的排最后。 */
+function dateKey(date: string): string {
+  return date.length > 0 ? date : NO_DATE;
+}
+
+/**
+ * 重排 `order`，并让 `stops` 按 (date, order) 升序。
+ *
+ * **所有**改动函数都要经过它：`order` 是派生值，手改必然不同步。
+ * 返回新数组，不修改入参。
+ */
+export function normalize(draft: EditableJourney): EditableJourney {
+  const sorted = [...draft.stops].sort((a, b) => {
+    const byDate = dateKey(a.date).localeCompare(dateKey(b.date));
+    return byDate !== 0 ? byDate : a.order - b.order;
+  });
+  const counters = new Map<string, number>();
+  const stops = sorted.map((stop) => {
+    const next = counters.get(stop.date) ?? 0;
+    counters.set(stop.date, next + 1);
+    return stop.order === next ? stop : { ...stop, order: next };
+  });
+  return { ...draft, stops };
+}
+
+/* ── 构造 ───────────────────────────────────────────────────── */
+
+export function createEmptyDraft(title: string = DEFAULT_JOURNEY_TITLE): EditableJourney {
+  return { title, stops: [] };
+}
+
+/**
+ * 导入的照片 → 草稿。
+ *
+ * 分组规则与导出（`buildJourneyBundle`）**逐字一致**：先按 UTC 日期分天，
+ * 同一天里**连续的同名地点**合成一站。这样"导入 → 编辑 → 导出"不会因为
+ * 编辑器另有一套分组逻辑而多出/少掉站点。
+ */
+export function draftFromSystemPhotos(
+  photos: readonly SystemPhoto[],
+  options: { title?: string } = {},
+): EditableJourney {
+  const rows = photos.map((photo, index) => {
+    const ms = parseTakenAt(photo.takenAt);
+    return { photo, index, ms, date: dateFromMs(ms) };
+  });
+  // 时间未知的排最后（用 index 保持稳定）
+  rows.sort((a, b) => {
+    const aKey = Number.isFinite(a.ms) ? a.ms : Number.POSITIVE_INFINITY;
+    const bKey = Number.isFinite(b.ms) ? b.ms : Number.POSITIVE_INFINITY;
+    if (aKey !== bKey) return aKey - bKey;
+    return a.index - b.index;
+  });
+
+  const stops: EditableStop[] = [];
+  const orderByDate = new Map<string, number>();
+  for (const row of rows) {
+    const { photo, date } = row;
+    const name = placeNameFromFileName(photo.name);
+    const last = stops[stops.length - 1];
+    if (last && last.date === date && last.name === name) {
+      last.photos.push({
+        id: photo.id,
+        name: photo.name,
+        thumbnailDataUrl: photo.thumbnailDataUrl,
+        takenAt: photo.takenAt,
+        lat: photo.lat,
+        lng: photo.lng,
+      });
+      continue;
+    }
+    const order = orderByDate.get(date) ?? 0;
+    orderByDate.set(date, order + 1);
+    stops.push({
+      id: `s${stops.length + 1}`,
+      name,
+      date,
+      order,
+      photos: [
+        {
+          id: photo.id,
+          name: photo.name,
+          thumbnailDataUrl: photo.thumbnailDataUrl,
+          takenAt: photo.takenAt,
+          lat: photo.lat,
+          lng: photo.lng,
+        },
+      ],
+      transportToNext: DEFAULT_TRANSPORT,
+    });
+  }
+
+  return normalize({ title: options.title ?? DEFAULT_JOURNEY_TITLE, stops });
+}
+
+/* ── 坐标 ───────────────────────────────────────────────────── */
+
+/**
+ * 一个站点的落点：**手动优先**，否则用第一张有坐标的照片。
+ *
+ * 都没有 → `null`（这一站不上轨迹，UI 要提示"未定位"）。
+ */
+export function stopCoordinate(stop: EditableStop): { lat: number; lng: number } | null {
+  if (hasCoordinate(stop.manualLat, stop.manualLng)) {
+    return { lat: stop.manualLat as number, lng: stop.manualLng as number };
+  }
+  for (const photo of stop.photos) {
+    if (hasCoordinate(photo.lat, photo.lng)) {
+      return { lat: photo.lat as number, lng: photo.lng as number };
+    }
+  }
+  return null;
+}
+
+/** 站点是否已经有落点（UI 用它决定打不打"未定位"标）。 */
+export function stopIsPlaced(stop: EditableStop): boolean {
+  return stopCoordinate(stop) !== null;
+}
+
+/* ── 导出给播放器 ───────────────────────────────────────────── */
+
+interface TimedPhoto {
+  photo: EditablePhoto;
+  ms: number;
+}
+
+/**
+ * 按**草稿顺序**重排时间戳（见文件头）。返回每个站点内每张照片的毫秒数。
+ *
+ * 不变量：
+ *   1. 逐站严格递增（站内至少差 1s）；
+ *   2. 原本就递增的站点，时间戳**逐字不变**（不打扰真实数据）。
+ */
+function assignTimes(stops: readonly EditableStop[]): TimedPhoto[][] {
+  let cursor = Number.NEGATIVE_INFINITY;
+  return stops.map((stop) => {
+    const raw = stop.photos.map((photo) => parseTakenAt(photo.takenAt));
+    const known = raw.filter((value) => Number.isFinite(value));
+    const knownMin = known.length > 0 ? Math.min(...known) : Number.NaN;
+
+    let base: number;
+    let times: number[];
+    if (Number.isFinite(knownMin)) {
+      // 保持原时刻；只有当这一站"跑到上一站前面去了"才整站平移
+      base = Number.isFinite(cursor) ? Math.max(knownMin, cursor + STEP_MS) : knownMin;
+      const shift = base - knownMin;
+      times = raw.map((value, index) =>
+        Number.isFinite(value) ? value + shift : base + STEP_MS * (index + 1),
+      );
+    } else {
+      // 整站都没有时间：按顺序发伪时间戳（只为排序稳定，不代表真实时刻）
+      base = Number.isFinite(cursor) ? cursor + STEP_MS : 0;
+      times = raw.map((_, index) => base + STEP_MS * (index + 1));
+    }
+
+    for (let i = 1; i < times.length; i += 1) {
+      if (times[i] <= times[i - 1]) times[i] = times[i - 1] + 1000;
+    }
+    cursor = times.length > 0 ? times[times.length - 1] : cursor;
+
+    return stop.photos.map((photo, index) => ({ photo, ms: times[index] }));
+  });
+}
+
+/**
+ * 草稿 → `Photo[]`（播放器 / 轨迹内核的输入）。
+ *
+ * 三条规则：
+ *   1. 顺序 = 草稿顺序（时间戳被重排，见文件头）；
+ *   2. 坐标 = 手动 > EXIF；两者都没有 → **跳过**（进 `skippedIds`）；
+ *   3. 交通方式只写在**每站最后一张**上 —— 站内那几公里不单独成段，
+ *      内核按"缺省继承上一段"处理（`packages/trail/src/types.ts` 的注释）。
+ */
+export function trailPhotoReport(draft: EditableJourney): TrailPhotoReport {
+  const ordered = normalize(draft).stops;
+  const timed = assignTimes(ordered);
+  const photos: Photo[] = [];
+  const skippedIds: string[] = [];
+
+  ordered.forEach((stop, stopIndex) => {
+    const manual = hasCoordinate(stop.manualLat, stop.manualLng)
+      ? { lat: stop.manualLat as number, lng: stop.manualLng as number }
+      : null;
+
+    const placed: Photo[] = [];
+    for (const item of timed[stopIndex]) {
+      const source = manual ?? (hasCoordinate(item.photo.lat, item.photo.lng)
+        ? { lat: item.photo.lat as number, lng: item.photo.lng as number }
+        : null);
+      if (!source) {
+        skippedIds.push(item.photo.id);
+        continue;
+      }
+      placed.push({
+        id: item.photo.id,
+        thumb: item.photo.thumbnailDataUrl,
+        lat: source.lat,
+        lng: source.lng,
+        takenAt: item.ms,
+        placeName: stop.name,
+        locationSource: manual ? 'manual' : 'exif',
+      });
+    }
+
+    // 离站那一段的交通方式挂在"这一站最后一张能上线的照片"上
+    if (placed.length > 0) {
+      placed[placed.length - 1].transportToNext = stop.transportToNext;
+    }
+    photos.push(...placed);
+  });
+
+  return { photos, skippedIds };
+}
+
+/** 只要照片的便捷入口（播放器用）。需要知道跳过了谁时用 `trailPhotoReport`。 */
+export function draftToTrailPhotos(draft: EditableJourney): Photo[] {
+  return trailPhotoReport(draft).photos;
+}
+
+/** 哪些照片不会上轨迹（列表编辑器用来提示"这 N 张没有位置"）。 */
+export function unplacedPhotoIds(draft: EditableJourney): string[] {
+  return trailPhotoReport(draft).skippedIds;
+}
+
+/* ── 不可变编辑 ─────────────────────────────────────────────── */
+
+function mapStop(
+  draft: EditableJourney,
+  stopId: string,
+  update: (stop: EditableStop) => EditableStop,
+): EditableJourney {
+  let changed = false;
+  const stops = draft.stops.map((stop) => {
+    if (stop.id !== stopId) return stop;
+    changed = true;
+    return update(stop);
+  });
+  return changed ? normalize({ ...draft, stops }) : draft;
+}
+
+/** 画布拖动 → 手动坐标。这是"自由编排"唯一的写入点。 */
+export function applyStopMove(
+  draft: EditableJourney,
+  stopId: string,
+  lat: number,
+  lng: number,
+): EditableJourney {
+  if (!hasCoordinate(lat, lng)) return draft;
+  return mapStop(draft, stopId, (stop) => ({ ...stop, manualLat: lat, manualLng: lng }));
+}
+
+/** 清掉手动坐标，回到"跟随照片 EXIF"。 */
+export function resetStopLocation(draft: EditableJourney, stopId: string): EditableJourney {
+  return mapStop(draft, stopId, (stop) => {
+    const next = { ...stop };
+    delete next.manualLat;
+    delete next.manualLng;
+    return next;
+  });
+}
+
+/** 在**同一天内**把站点挪到目标下标。跨天移动不做（日期是事实，要改日期请用 `setStopDate`）。 */
+export function reorderStops(
+  draft: EditableJourney,
+  stopId: string,
+  toIndexInDay: number,
+): EditableJourney {
+  const current = normalize(draft);
+  const target = current.stops.find((stop) => stop.id === stopId);
+  if (!target) return draft;
+
+  const sameDay = current.stops.filter((stop) => stop.date === target.date);
+  const from = sameDay.findIndex((stop) => stop.id === stopId);
+  const to = Math.max(0, Math.min(sameDay.length - 1, Math.trunc(toIndexInDay)));
+  if (from === to) return draft;
+
+  const reordered = [...sameDay];
+  const [moved] = reordered.splice(from, 1);
+  reordered.splice(to, 0, moved);
+
+  // 把这一天的新顺序写回全局数组：其余日期保持原位。
+  // **必须同时重编号 `order`**：`normalize` 是按 (date, order) 排的，
+  // 只挪数组位置会把它们按旧 order 排回去（第一版就是这么错的）。
+  let cursor = 0;
+  const stops = current.stops.map((stop) => {
+    if (stop.date !== target.date) return stop;
+    const next = reordered[cursor];
+    const order = cursor;
+    cursor += 1;
+    return next === stop
+      ? stop.order === order
+        ? stop
+        : { ...stop, order }
+      : { ...next, order };
+  });
+  return normalize({ ...current, stops });
+}
+
+/** 改日期（跨天移动）。`order` 由 `normalize` 重排到当天末尾。 */
+export function setStopDate(
+  draft: EditableJourney,
+  stopId: string,
+  date: string,
+): EditableJourney {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) && date.length > 0) return draft;
+  const sameDayCount = draft.stops.filter((stop) => stop.date === date).length;
+  return mapStop(draft, stopId, (stop) => ({ ...stop, date, order: sameDayCount }));
+}
+
+export function removeStop(draft: EditableJourney, stopId: string): EditableJourney {
+  const stops = draft.stops.filter((stop) => stop.id !== stopId);
+  return stops.length === draft.stops.length ? draft : normalize({ ...draft, stops });
+}
+
+/** 删一张照片；站点**保留**（空站点是合法的：画布上可以先放站、后补照片）。 */
+export function removePhoto(draft: EditableJourney, photoId: string): EditableJourney {
+  let changed = false;
+  const stops = draft.stops.map((stop) => {
+    const photos = stop.photos.filter((photo) => photo.id !== photoId);
+    if (photos.length === stop.photos.length) return stop;
+    changed = true;
+    return { ...stop, photos };
+  });
+  return changed ? { ...draft, stops } : draft;
+}
+
+export function setTransport(
+  draft: EditableJourney,
+  stopId: string,
+  transport: TransportMode,
+): EditableJourney {
+  return mapStop(draft, stopId, (stop) =>
+    stop.transportToNext === transport ? stop : { ...stop, transportToNext: transport },
+  );
+}
+
+export function renameStop(
+  draft: EditableJourney,
+  stopId: string,
+  name: string,
+): EditableJourney {
+  const trimmed = name.trim();
+  if (trimmed.length === 0) return draft;
+  return mapStop(draft, stopId, (stop) =>
+    stop.name === trimmed ? stop : { ...stop, name: trimmed },
+  );
+}
+
+/** 在画布上点一下 → 新增空站点。日期取"最后一站的日期"，没有就今天。 */
+export function addStopAt(
+  draft: EditableJourney,
+  lat: number,
+  lng: number,
+  name?: string,
+): EditableJourney {
+  if (!hasCoordinate(lat, lng)) return draft;
+  const last = draft.stops[draft.stops.length - 1];
+  const date = last ? last.date : dateFromMs(Date.now());
+  const sameDayCount = draft.stops.filter((stop) => stop.date === date).length;
+  const stop: EditableStop = {
+    id: `s${Date.now().toString(36)}${draft.stops.length}`,
+    name: (name ?? '').trim() || `站点 ${draft.stops.length + 1}`,
+    date,
+    order: sameDayCount,
+    photos: [],
+    manualLat: lat,
+    manualLng: lng,
+    transportToNext: last ? last.transportToNext : DEFAULT_TRANSPORT,
+  };
+  return normalize({ ...draft, stops: [...draft.stops, stop] });
+}
+
+/**
+ * 给**一张照片**补坐标（阶段 20：浅色嵌入版把补点页接回草稿）。
+ *
+ * 只写照片自己的 `lat/lng`，不碰站点的手动坐标 —— 手动坐标是"站长什么样"的
+ * 最终裁决，补一张照片不该把用户拖过的站点拽回去。站点落点仍由 `stopCoordinate`
+ * 按"手动 > 照片"决定。
+ */
+export function setPhotoLocation(
+  draft: EditableJourney,
+  photoId: string,
+  lat: number,
+  lng: number,
+): EditableJourney {
+  if (!hasCoordinate(lat, lng)) return draft;
+  let changed = false;
+  const stops = draft.stops.map((stop) => {
+    if (!stop.photos.some((photo) => photo.id === photoId)) return stop;
+    const photos = stop.photos.map((photo) => {
+      if (photo.id !== photoId) return photo;
+      if (photo.lat === lat && photo.lng === lng) return photo;
+      changed = true;
+      return { ...photo, lat, lng };
+    });
+    return { ...stop, photos };
+  });
+  if (!changed) return draft;
+  return normalize({ ...draft, stops });
+}
+
+/**
+ * 往草稿里**追加**照片（阶段 20：「＋ 照片」按钮）。
+ *
+ * 归站规则与 `draftFromSystemPhotos` 一致：同一天、同名 → 并进那一站；
+ * 否则新建一站。**不重排已有站点**：用户拖过/改过名的编排不该因为多导入两张照片被冲掉，
+ * 新站追加在末尾之后由 `normalize` 按时间归位（它只按 `date` + `order` 排序）。
+ *
+ * 照片 id 冲突（同一次导入被重复添加）直接跳过，不做去重弹窗 —— 静默幂等比弹窗好。
+ */
+export function appendPhotos(
+  draft: EditableJourney,
+  photos: readonly SystemPhoto[],
+): EditableJourney {
+  if (photos.length === 0) return draft;
+  const existing = new Set<string>();
+  for (const stop of draft.stops) for (const photo of stop.photos) existing.add(photo.id);
+
+  const rows = photos
+    .filter((photo) => !existing.has(photo.id))
+    .map((photo, index) => {
+      const ms = parseTakenAt(photo.takenAt);
+      return { photo, index, ms, date: dateFromMs(ms), name: placeNameFromFileName(photo.name) };
+    });
+  if (rows.length === 0) return draft;
+  rows.sort((a, b) => {
+    const aKey = Number.isFinite(a.ms) ? a.ms : Number.POSITIVE_INFINITY;
+    const bKey = Number.isFinite(b.ms) ? b.ms : Number.POSITIVE_INFINITY;
+    if (aKey !== bKey) return aKey - bKey;
+    return a.index - b.index;
+  });
+
+  const stops = draft.stops.map((stop) => ({ ...stop, photos: [...stop.photos] }));
+  for (const row of rows) {
+    // 从后往前找"同一天 + 同名"的最后一站：用户可能已经在同一天里排过别的站，
+    // 追加到"最后出现的那个同名站"才符合直觉。
+    let target: EditableStop | undefined;
+    for (let i = stops.length - 1; i >= 0; i -= 1) {
+      if (stops[i].date === row.date && stops[i].name === row.name) {
+        target = stops[i];
+        break;
+      }
+    }
+    const photo: EditablePhoto = {
+      id: row.photo.id,
+      name: row.photo.name,
+      thumbnailDataUrl: row.photo.thumbnailDataUrl,
+      takenAt: row.photo.takenAt,
+      lat: row.photo.lat,
+      lng: row.photo.lng,
+    };
+    if (target) {
+      target.photos.push(photo);
+      continue;
+    }
+    stops.push({
+      id: `s${Date.now().toString(36)}${stops.length}`,
+      name: row.name,
+      date: row.date,
+      order: 0,
+      photos: [photo],
+      transportToNext: DEFAULT_TRANSPORT,
+    });
+  }
+  return normalize({ ...draft, stops });
+}
+
+/* ── journey 包互转（journey-2026.1） ────────────────────────── */
+
+/** 草稿 → bundle 的入参形状：`buildJourneyBundle` 需要的字段它都有。 */
+interface ExportPhotoLike {
+  id: string;
+  name: string;
+  thumbnailDataUrl: string;
+  takenAt?: string;
+  lat?: number;
+  lng?: number;
+}
+
+/**
+ * 草稿 → `SystemPhoto` 形状（**只填导出用得上的字段**）。
+ *
+ * 坐标同样遵守"手动优先"，时间用重排后的值（否则导出会按老时间排序）。
+ * 没有坐标的照片**保留**在 bundle 里（它是行程的一部分），只是不带坐标 ——
+ * 这与"不进轨迹"不矛盾：轨迹是线，bundle 是相册。
+ */
+export function draftToExportPhotos(draft: EditableJourney): ExportPhotoLike[] {
+  const ordered = normalize(draft).stops;
+  const timed = assignTimes(ordered);
+  const out: ExportPhotoLike[] = [];
+  ordered.forEach((stop, index) => {
+    const manual = hasCoordinate(stop.manualLat, stop.manualLng)
+      ? { lat: stop.manualLat as number, lng: stop.manualLng as number }
+      : null;
+    for (const item of timed[index]) {
+      const lat = manual?.lat ?? item.photo.lat;
+      const lng = manual?.lng ?? item.photo.lng;
+      out.push({
+        id: item.photo.id,
+        name: item.photo.name,
+        thumbnailDataUrl: item.photo.thumbnailDataUrl,
+        takenAt: new Date(item.ms).toISOString(),
+        lat: hasCoordinate(lat, lng) ? lat : undefined,
+        lng: hasCoordinate(lat, lng) ? lng : undefined,
+      });
+    }
+  });
+  return out;
+}
+
+/** 草稿 → `JourneyBundle`。复用导出路径的分天/合并规则，保证与阶段 17 结构一致。 */
+export function draftToBundle(
+  draft: EditableJourney,
+  exportedAt?: string,
+): JourneyBundle {
+  return buildJourneyBundle({
+    title: draft.title,
+    photos: draftToExportPhotos(draft),
+    exportedAt,
+  });
+}
+
+/** `JourneyBundle` → 草稿。坐标取照片自带的；没有就留给用户在画布上放站。 */
+export function bundleToDraft(bundle: JourneyBundle): EditableJourney {
+  const stops: EditableStop[] = [];
+  for (const day of bundle.days) {
+    for (const place of day.places) {
+      const order = stops.filter((stop) => stop.date === day.date).length;
+      stops.push({
+        id: `s${stops.length + 1}`,
+        name: place.name,
+        date: day.date,
+        order,
+        ...(place.label ? { label: place.label } : {}),
+        photos: place.photos.map((photo) => ({
+          id: photo.id,
+          name: photo.caption ?? place.name,
+          thumbnailDataUrl: photo.thumbnailDataUrl,
+          takenAt: photo.takenAt,
+          lat: photo.lat,
+          lng: photo.lng,
+        })),
+        transportToNext: DEFAULT_TRANSPORT,
+      });
+    }
+  }
+  return normalize({ title: bundle.title, stops });
+}
+
+/** 一天有多少毫秒（给上层做"按天统计"时用，导出避免重复写魔数）。 */
+export function dayMs(): number {
+  return DAY_MS;
+}

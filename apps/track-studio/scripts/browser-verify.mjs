@@ -8,6 +8,10 @@
  *   --task=webm     在页面里 import('/src/core/videoRecorder.ts') 真录一段 canvas → WebM
  *   --task=offline  等 SW 接管 → 断网 → reload → 看应用壳是否仍在
  *   --task=network  Network.enable 后导航，收集全部请求，算 external / violations
+ *   --task=png      页面内 import imageExport，用固定草稿画一张 PNG 存进 docs/stages/evidence/
+ *   --task=canvas-drag  通过 DEV 钩子注入草稿，用 CDP 拖一个站点，验坐标/撤销/列表同步
+ *   --task=png-thumbs   带缩略图 + 省界的 PNG（P18-2），写到 evidence/
+ *   --task=harness      点 embed-harness 的「发送 init」，验新协议能注入身份（P17-1）
  *
  * 用法：
  *   node browser-verify.mjs --task=webm    --url=http://localhost:5174/
@@ -17,6 +21,8 @@
  *
  * 输出：单行 JSON（stdout）。任何诊断信息走 stderr。
  */
+
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const args = parseArgs(process.argv.slice(2));
 const PORT = Number(args.port || 9222);
@@ -206,12 +212,26 @@ async function taskWebm() {
         }
       });
       c.remove();
-      return { blob: blob ? { size: blob.size, type: blob.type } : null, meta };
+      let dataUrl = '';
+      if (blob) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+        dataUrl = 'data:' + (blob.type || 'video/webm') + ';base64,' + btoa(bin);
+      }
+      return { blob: blob ? { size: blob.size, type: blob.type } : null, meta, dataUrl };
     })()`;
 
     const out = await evalJs(cdp, expression);
     const pass = Boolean(out?.blob && out.blob.size > 2000 && /webm/i.test(out.blob.type || ''));
-    return { task: 'webm', pass, ...out };
+    let videoPath = null;
+    if (out?.dataUrl) {
+      // MIME 可能带参数（`video/webm;codecs=vp9`），所以不能只匹配到第一个分号
+      const base64 = out.dataUrl.replace(/^data:[^,]*;base64,/, '');
+      videoPath = writeEvidence('stage18-video.webm', Buffer.from(base64, 'base64'));
+    }
+    const { dataUrl: _omit, ...rest } = out ?? {};
+    return { task: 'webm', pass, videoPath, ...rest };
   } finally {
     cdp.close();
     await closeTarget(targetId);
@@ -229,19 +249,26 @@ async function taskOffline() {
     const swState = await evalJs(
       cdp,
       `(async () => {
-        let ready = false, controller = false, scope = '', error = '';
+        let ready = false, controller = false, scope = '', error = '', timedOut = false;
         try {
-          const reg = await navigator.serviceWorker.ready;
-          scope = reg.scope;
-          await new Promise((r) => setTimeout(r, 400));
-          controller = !!navigator.serviceWorker.controller;
-          ready = true;
+          // serviceWorker.ready **不会 reject**：注册失败时它永远 pending。
+          // 不加上限的话整个任务会挂死（实测 300s 被外部杀掉），比一条红的还糟。
+          const reg = await Promise.race([
+            navigator.serviceWorker.ready,
+            new Promise((resolve) => setTimeout(() => { timedOut = true; resolve(null); }, 8000)),
+          ]);
+          if (reg) {
+            scope = reg.scope;
+            await new Promise((r) => setTimeout(r, 400));
+            controller = !!navigator.serviceWorker.controller;
+            ready = true;
+          }
         } catch (e) { error = String(e && e.message || e); }
         let cacheKeys = [];
         try { cacheKeys = await caches.keys(); } catch (e) { cacheKeys = ['<err:' + e + '>']; }
         let regs = 0;
         try { regs = (await navigator.serviceWorker.getRegistrations()).length; } catch (e) { regs = -1; }
-        return { ready, controller, scope, error, cacheKeys, regs };
+        return { ready, controller, scope, error, cacheKeys, regs, timedOut };
       })()`,
     );
 
@@ -361,6 +388,372 @@ async function taskNetwork() {
   }
 }
 
+/* ─────────────────────── 证据落盘 ─────────────────────── */
+
+/** `docs/stages/evidence/`（相对本脚本：scripts → track-studio → apps → 仓库根）。 */
+const EVIDENCE_DIR = new URL('../../../docs/stages/evidence/', import.meta.url);
+
+function writeEvidence(name, data) {
+  mkdirSync(EVIDENCE_DIR, { recursive: true });
+  const target = new URL(name, EVIDENCE_DIR);
+  writeFileSync(target, data);
+  return target.pathname.replace(/^\/([A-Za-z]:)/, '$1');
+}
+
+
+/* ── P6：PNG 真机截图 ─────────────────────────────────────── */
+async function taskPng() {
+  const { cdp, targetId } = await connectPage(URL_ARG);
+  try {
+    await navigateAndWait(cdp, URL_ARG);
+    // 页面内动态 import：dev server 直接编译 TS 模块，用的就是生产同一份 `imageExport`
+    const result = await evalJs(
+      cdp,
+      `(async () => {
+        const model = await import('/src/core/editorModel.ts');
+        const exp = await import('/src/core/imageExport.ts');
+        const at = (d, h) => new Date(Date.UTC(2026, 3, 18, h)).toISOString();
+        const draft = model.draftFromSystemPhotos([
+          { id: 'p1', name: '西湖.jpg', thumbnailDataUrl: '', takenAt: at(18, 1), lat: 30.25, lng: 120.15 },
+          { id: 'p2', name: '灵隐寺.jpg', thumbnailDataUrl: '', takenAt: at(18, 5), lat: 30.24, lng: 120.1 },
+          { id: 'p3', name: '乌镇.jpg', thumbnailDataUrl: '', takenAt: at(19, 2), lat: 30.74, lng: 120.49 },
+        ]);
+        const plan = exp.planJourneyImage(draft);
+        if (!plan) return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = plan.width;
+        canvas.height = plan.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        exp.renderJourneyImage(plan, ctx, {});
+        return {
+          dataUrl: canvas.toDataURL('image/png'),
+          width: plan.width,
+          height: plan.height,
+          stops: plan.stops.length,
+          lines: plan.lines.length,
+          thumbs: plan.thumbs.length,
+        };
+      })()`,
+    );
+    if (!result || typeof result.dataUrl !== 'string') {
+      return { task: 'png', pass: false, error: '页面内没有产出 dataURL' };
+    }
+    const base64 = result.dataUrl.replace(/^data:image\/png;base64,/, '');
+    const bytes = Buffer.from(base64, 'base64');
+    const path = writeEvidence('stage18-journey.png', bytes);
+    return {
+      task: 'png',
+      pass: bytes.length > 4096 && result.stops >= 2 && result.lines >= 1,
+      path,
+      bytes: bytes.length,
+      width: result.width,
+      height: result.height,
+      stops: result.stops,
+      lines: result.lines,
+      thumbs: result.thumbs,
+      note: '缩略图数为 0 属于预期：固定草稿没有缩略图数据（演示线同理）',
+    };
+  } finally {
+    cdp.close();
+    await closeTarget(targetId);
+  }
+}
+
+/* ── P7：画布拖动真机 ─────────────────────────────────────── */
+async function taskCanvasDrag() {
+  const { cdp, targetId } = await connectPage(URL_ARG);
+  try {
+    // 在页面脚本之前装错误捕获：动态 import 失败会让启动骨架停在那里，
+    // 光看 DOM 只能得到"没挂载"，拿不到原因。
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `
+        window.__bootErrors = [];
+        addEventListener('error', (e) => window.__bootErrors.push(String(e.error?.stack || e.message)));
+        addEventListener('unhandledrejection', (e) => window.__bootErrors.push(String(e.reason?.stack || e.reason)));
+      `,
+    });
+    await navigateAndWait(cdp, URL_ARG);
+
+    // `load` 只代表资源加载完；`main.tsx` 是 `await import(...)` 之后才 render，
+    // 所以必须等真正的挂载信号（`.theme-dark` 出现）再注入，否则钩子还是 undefined。
+    let mounted = false;
+    for (let i = 0; i < 50 && !mounted; i += 1) {
+      mounted = await evalJs(cdp, `!!document.querySelector('.theme-dark')`, {
+        awaitPromise: false,
+      });
+      if (!mounted) await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    if (!mounted) {
+      const diag = await evalJs(
+        cdp,
+        `({ text: (document.body.innerText || '').slice(0, 80), errors: (window.__bootErrors || []).slice(0, 3) })`,
+        { awaitPromise: false },
+      );
+      return { task: 'canvas-drag', pass: false, error: '页面未挂载（10s）', diag };
+    }
+
+    const injected = await evalJs(
+      cdp,
+      `(async () => {
+        if (!window.__tmEditor) return 'no-hook';
+        const model = await import('/src/core/editorModel.ts');
+        const at = (d, h) => new Date(Date.UTC(2026, 3, 18, h)).toISOString();
+        const draft = model.draftFromSystemPhotos([
+          { id: 'p1', name: '西湖.jpg', thumbnailDataUrl: '', takenAt: at(18, 1), lat: 30.25, lng: 120.15 },
+          { id: 'p2', name: '灵隐寺.jpg', thumbnailDataUrl: '', takenAt: at(18, 5), lat: 30.24, lng: 120.1 },
+        ]);
+        window.__tmEditor.loadDraft(draft);
+        return 'ok';
+      })()`,
+    );
+    if (injected !== 'ok') {
+      // 带上现场信息：钩子是否存在、页面当前在哪一屏（比一句 no-hook 有诊断价值）
+      const diag = await evalJs(
+        cdp,
+        `({ hook: typeof window.__tmEditor, dark: !!document.querySelector('.theme-dark'), text: (document.body.innerText || '').slice(0, 80), errors: (window.__bootErrors || []).slice(0, 3) })`,
+        { awaitPromise: false },
+      );
+      return { task: 'canvas-drag', pass: false, error: `注入失败：${injected}`, diag };
+    }
+
+    // 等标记出现并拿到中心点
+    let point = null;
+    for (let i = 0; i < 40 && !point; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      point = await evalJs(
+        cdp,
+        `(() => {
+          const el = document.querySelector('.stop-marker');
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        })()`,
+        { awaitPromise: false },
+      );
+    }
+    if (!point) return { task: 'canvas-drag', pass: false, error: '没等到 .stop-marker' };
+
+    const before = await evalJs(cdp, 'window.__tmEditor.snapshot()', { awaitPromise: false });
+
+    // 事件计数 + 命中测试：区分"CDP 没投递"和"投递了但组件没处理"
+    await evalJs(
+      cdp,
+      `(() => {
+        window.__evt = { down: 0, move: 0, up: 0 };
+        addEventListener('pointerdown', () => window.__evt.down++, true);
+        addEventListener('pointermove', () => window.__evt.move++, true);
+        addEventListener('pointerup', () => window.__evt.up++, true);
+        return true;
+      })()`,
+      { awaitPromise: false },
+    );
+    const rectInfo = await evalJs(
+      cdp,
+      `(() => {
+        const el = document.querySelector('.stop-marker');
+        const r = el ? el.getBoundingClientRect() : null;
+        const box = (sel) => {
+          const node = document.querySelector(sel);
+          if (!node) return null;
+          const b = node.getBoundingClientRect();
+          return { w: Math.round(b.width), h: Math.round(b.height), x: Math.round(b.x), y: Math.round(b.y) };
+        };
+        return {
+          r: r && { x: r.x, y: r.y, w: r.width, h: r.height },
+          vw: innerWidth,
+          vh: innerHeight,
+          dark: box('.theme-dark'),
+          editor: box('.canvas-editor'),
+          stage: box('.canvas-stage'),
+          map: box('.canvas-map'),
+          size: document.querySelector('.canvas-map')?.dataset.size ?? null,
+        };
+      })()`,
+      { awaitPromise: false },
+    );
+    const hit = await evalJs(
+      cdp,
+      `(() => { const el = document.elementFromPoint(${point.x}, ${point.y}); return el ? (el.className || el.tagName) : null; })()`,
+      { awaitPromise: false },
+    );
+
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1,
+    });
+    for (const step of [20, 40, 60, 80]) {
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved', x: point.x + step, y: point.y + step * 0.6, button: 'left', buttons: 1,
+      });
+    }
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x: point.x + 80, y: point.y + 48, button: 'left', clickCount: 1,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const after = await evalJs(cdp, 'window.__tmEditor.snapshot()', { awaitPromise: false });
+
+    // 切到列表看"已手动定位"是否同步
+    await evalJs(
+      cdp,
+      `(() => { const b = document.querySelector('[data-view-switch="list"]'); if (b) { b.click(); return true; } return false; })()`,
+      { awaitPromise: false },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const listText = await evalJs(cdp, 'document.body.innerText', { awaitPromise: false });
+
+    const moved = after.stops[0] && after.stops[0].manualLat !== undefined;
+    const undoGrew = after.canUndo === true && before.canUndo === false;
+    const listSynced = typeof listText === 'string' && listText.includes('已手动定位');
+
+    return {
+      task: 'canvas-drag',
+      pass: Boolean(moved && undoGrew && listSynced),
+      moved,
+      undoGrew,
+      listSynced,
+      before: before.stops[0],
+      after: after.stops[0],
+      hit,
+      rectInfo,
+      events: await evalJs(cdp, 'window.__evt', { awaitPromise: false }),
+    };
+  } finally {
+    cdp.close();
+    await closeTarget(targetId);
+  }
+}
+
+
+/* ── P18-2：带缩略图 + 省界的 PNG ─────────────────────────── */
+async function taskPngThumbs() {
+  const asset = readFileSync(
+    new URL('../../../docs/images/trail-replay-scrim.png', import.meta.url),
+  );
+  const thumbUrl = 'data:image/png;base64,' + asset.toString('base64');
+
+  const { cdp, targetId } = await connectPage(URL_ARG);
+  try {
+    await navigateAndWait(cdp, URL_ARG);
+    const result = await evalJs(
+      cdp,
+      `(async () => {
+        const model = await import('/src/core/editorModel.ts');
+        const exp = await import('/src/core/imageExport.ts');
+        const outline = await import('/src/theme-dark/map/chinaOutline.ts');
+        const thumb = ${JSON.stringify(thumbUrl)};
+        const at = (d, h) => new Date(Date.UTC(2026, 3, d, h)).toISOString();
+        const draft = model.draftFromSystemPhotos([
+          { id: 'p1', name: '西湖.jpg', thumbnailDataUrl: thumb, takenAt: at(18, 1), lat: 30.25, lng: 120.15 },
+          { id: 'p2', name: '灵隐寺.jpg', thumbnailDataUrl: thumb, takenAt: at(18, 5), lat: 30.24, lng: 120.1 },
+          { id: 'p3', name: '乌镇.jpg', thumbnailDataUrl: thumb, takenAt: at(19, 2), lat: 30.74, lng: 120.49 },
+        ]);
+        const collection = await outline.loadProvinces();
+        const packed = await exp.exportJourneyPng(draft, {
+          drawOutline: collection
+            ? (ctx, proj) =>
+                outline.renderChinaOutline(ctx, proj, collection, {
+                  color: 'rgba(148,163,184,0.45)',
+                  lineWidth: 1,
+                  frame: 'wgs84',
+                })
+            : undefined,
+        });
+        if (!packed) return null;
+        const bytes = new Uint8Array(await packed.blob.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+        const plan = exp.planJourneyImage(draft);
+        return {
+          dataUrl: 'data:image/png;base64,' + btoa(bin),
+          bytes: bytes.length,
+          width: plan ? plan.width : 0,
+          height: plan ? plan.height : 0,
+          stops: plan ? plan.stops.length : 0,
+          thumbs: plan ? plan.thumbs.length : 0,
+          lines: plan ? plan.lines.length : 0,
+          outline: collection !== null,
+        };
+      })()`,
+    );
+    if (!result || typeof result.dataUrl !== 'string') {
+      return { task: 'png-thumbs', pass: false, error: '页面内没有产出 dataURL' };
+    }
+    const base64 = result.dataUrl.replace(/^data:image\/png;base64,/, '');
+    const bytes = Buffer.from(base64, 'base64');
+    const path = writeEvidence('stage18-journey-with-thumbs.png', bytes);
+    return {
+      task: 'png-thumbs',
+      pass: bytes.length > 8192 && result.thumbs >= 2 && result.outline === true,
+      path,
+      bytes: bytes.length,
+      width: result.width,
+      height: result.height,
+      stops: result.stops,
+      lines: result.lines,
+      thumbs: result.thumbs,
+      outline: result.outline,
+    };
+  } finally {
+    cdp.close();
+    await closeTarget(targetId);
+  }
+}
+
+/* ── P17-1：harness 新协议握手 ────────────────────────────── */
+async function taskHarness() {
+  const harnessUrl = new URL('embed-harness.html', URL_ARG).toString();
+  const { cdp, targetId } = await connectPage(harnessUrl);
+  try {
+    await navigateAndWait(cdp, harnessUrl);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    const clicked = await evalJs(
+      cdp,
+      `(() => { const b = document.getElementById('btn-init'); if (!b) return false; b.click(); return true; })()`,
+      { awaitPromise: false },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    const logOf = () =>
+      evalJs(
+        cdp,
+        `(() => { const el = document.getElementById('log'); return el ? el.innerText : ''; })()`,
+        { awaitPromise: false },
+      );
+
+    const goodText = (await logOf()) || '';
+    const goodAccepted = goodText.includes('→ init') && !goodText.includes('← error');
+
+    // 负向：同源直接补发一条 protocol:1 的 init，子应用必须回 error 且不注入
+    await evalJs(
+      cdp,
+      `(() => {
+        const frame = document.getElementById('frame');
+        if (!frame || !frame.contentWindow) return false;
+        frame.contentWindow.postMessage({ type: 'init', protocol: 1, payload: { photos: [] } }, window.location.origin);
+        return true;
+      })()`,
+      { awaitPromise: false },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const staleText = (await logOf()) || '';
+    const staleRejected = staleText.includes('← error') && staleText.includes('协议版本不匹配');
+
+    return {
+      task: 'harness',
+      pass: Boolean(clicked && goodAccepted && staleRejected),
+      clicked,
+      goodAccepted,
+      staleRejected,
+      log: staleText.slice(-400),
+    };
+  } finally {
+    cdp.close();
+    await closeTarget(targetId);
+  }
+}
+
 /* ─────────────────────────── main ─────────────────────────── */
 
 function parseArgs(argv) {
@@ -389,6 +782,10 @@ async function main() {
   if (TASK === 'webm') result = await taskWebm();
   else if (TASK === 'offline') result = await taskOffline();
   else if (TASK === 'network') result = await taskNetwork();
+  else if (TASK === 'png') result = await taskPng();
+  else if (TASK === 'canvas-drag') result = await taskCanvasDrag();
+  else if (TASK === 'png-thumbs') result = await taskPngThumbs();
+  else if (TASK === 'harness') result = await taskHarness();
   else fail(`未知 --task=${TASK}`);
 
   process.stdout.write(JSON.stringify(result, null, 2) + '\n');
