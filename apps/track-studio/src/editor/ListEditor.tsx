@@ -47,6 +47,14 @@ export interface ListEditorProps {
   scopeChoice?: ScopeChoice;
   onScopeChoiceChange?: (next: ScopeChoice) => void;
   /**
+   * `'drawer'`：作为浮层抽屉的内容渲染（阶段 22）。
+   *
+   * 区别只有一处：**不渲染自己的头部**。抽屉头已经给了标题和关闭按钮，
+   * 再来一条"← 返回 / 播放轨迹"就是两层壳叠在一起 —— 那正是用户抱怨的"像网页"。
+   * 播放按钮仍然保留（在底部操作条里），因为它是最常用的出口。
+   */
+  variant?: 'page' | 'drawer';
+  /**
    * 有照片缺坐标时的批量补点入口。
    *
    * 不传就不显示 —— 深色独立版靠画布拖动定位，没有这个页面；
@@ -125,6 +133,7 @@ export function ListEditor({
   onFixLocations,
   scopeChoice = 'auto',
   onScopeChoiceChange,
+  variant = 'page',
   onPlay,
   onBack,
   skippedCount,
@@ -164,7 +173,8 @@ export function ListEditor({
   };
 
   return (
-    <div className="editor">
+    <div className={`editor${variant === 'drawer' ? ' editor--in-drawer' : ''}`}>
+      {variant === 'page' && (
       <header className="editor-toolbar">
         <button type="button" className="btn btn-ghost" onClick={onBack}>
           ← 返回
@@ -215,6 +225,37 @@ export function ListEditor({
           </button>
         </div>
       </header>
+      )}
+
+      {variant === 'drawer' && (
+        <div className="drawer-actions">
+          {onScopeChoiceChange && (
+            <div className="scope-switch" role="group" aria-label="视图尺度">
+              {(
+                [
+                  ['auto', '自动'],
+                  ['macro', '宏观'],
+                  ['micro', '微观'],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`btn btn-ghost${scopeChoice === value ? ' is-active' : ''}`}
+                  data-scope-choice={value}
+                  aria-pressed={scopeChoice === value}
+                  onClick={() => onScopeChoiceChange(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <button type="button" className="btn btn-primary" onClick={onPlay} data-action="play">
+            播放
+          </button>
+        </div>
+      )}
 
       {notice ? <p className="editor-hint">{notice}</p> : null}
 

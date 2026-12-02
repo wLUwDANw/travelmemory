@@ -1,0 +1,89 @@
+{
+  "stage": 22,
+  "generatedAt": "2026-12-02T15:53:58.770Z",
+  "source": "CDP + headless Edge / dark standalone entry / injected draft (3 placed + 1 unplaced)",
+  "states": {
+    "workspace": {
+      "back": "← 重来",
+      "source": "来源江南水乡▾",
+      "reason": "跨度 75.1 km，按宏观视图合并相近站点",
+      "bubbles": 1,
+      "markers": 2,
+      "docks": 2,
+      "drawers": [],
+      "toolbar": 0
+    },
+    "source": {
+      "back": "← 重来",
+      "source": "来源江南水乡▴",
+      "reason": "跨度 75.1 km，按宏观视图合并相近站点",
+      "bubbles": 1,
+      "markers": 2,
+      "docks": 2,
+      "drawers": [],
+      "toolbar": 0
+    },
+    "tray": {
+      "back": "← 返回",
+      "source": "来源江南水乡▾",
+      "reason": "跨度 75.1 km，按宏观视图合并相近站点",
+      "bubbles": 1,
+      "markers": 2,
+      "docks": 2,
+      "drawers": [
+        "photo-tray-drawer"
+      ],
+      "toolbar": 0
+    },
+    "locate": {
+      "back": "← 返回",
+      "source": "来源江南水乡▾",
+      "reason": "跨度 75.1 km，按宏观视图合并相近站点",
+      "bubbles": 1,
+      "markers": 2,
+      "docks": 2,
+      "drawers": [
+        "photo-tray-drawer"
+      ],
+      "toolbar": 0
+    },
+    "afterEsc": {
+      "back": "← 返回",
+      "source": "来源江南水乡▾",
+      "reason": "跨度 75.1 km，按宏观视图合并相近站点",
+      "bubbles": 1,
+      "markers": 2,
+      "docks": 2,
+      "drawers": [
+        "photo-tray-drawer"
+      ],
+      "toolbar": 0
+    },
+    "twoDrawers": {
+      "back": "← 返回",
+      "source": "来源江南水乡▾",
+      "reason": "跨度 75.1 km，按宏观视图合并相近站点",
+      "bubbles": 1,
+      "markers": 2,
+      "docks": 2,
+      "drawers": [
+        "list-drawer",
+        "photo-tray-drawer"
+      ],
+      "toolbar": 0
+    },
+    "afterBack": {
+      "back": "← 返回",
+      "source": "来源江南水乡▾",
+      "reason": "跨度 75.1 km，按宏观视图合并相近站点",
+      "bubbles": 1,
+      "markers": 2,
+      "docks": 2,
+      "drawers": [
+        "photo-tray-drawer"
+      ],
+      "toolbar": 0
+    }
+  },
+  "pass": true
+}

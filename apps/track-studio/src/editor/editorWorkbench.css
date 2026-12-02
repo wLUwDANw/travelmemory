@@ -1,0 +1,405 @@
+/** 工作台浮层布局（阶段 22）：把编辑器从"上一条工具栏"改成"浮在地图上"。
+ *
+ * 与 `editor.css` 分开的理由：那个文件是**编辑器内部**的部件（行、钉子、气泡），
+ * 这个文件是**编辑器外壳**的布局（浮层怎么摆、抽屉多宽、小屏怎么收）。
+ * 混在一起时，改一个气泡的内边距要翻两百行才找到。
+ *
+ * 依赖 `ui/floating/floating.css` 的 `.fl-*` 原语；这里只负责"摆在哪"。
+ */
+
+/* 地图铺满，外壳不再占一行 */
+.canvas-editor,
+.editor {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+.canvas-stage {
+  position: absolute;
+  inset: 0;
+}
+
+/* 左上：返回 + 来源 + 状态，横向一条，允许换行（窄屏会折成两行） */
+.canvas-topbar {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  /* 右上角留给宿主的关闭块（嵌入时那一枚浮在上面）：不避开就会压在一起 */
+  right: 64px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  /* 只让子元素接收事件，否则这一条会把地图上半部分的拖拽吃掉 */
+  pointer-events: none;
+}
+
+.canvas-topbar > * {
+  pointer-events: auto;
+}
+
+/* 状态块别太长，撑满整行会把地图压得很窄 */
+.canvas-topbar .fl-chip--plain {
+  max-width: min(420px, 46vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 小屏：状态块收起来，只留返回与来源（它们是必须能点的） */
+@media (max-width: 640px) {
+  .canvas-topbar .fl-chip--plain {
+    display: none;
+  }
+}
+
+.fl-inline-btn {
+  margin-left: 4px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-family: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.fl-meta {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.fl-muted {
+  color: var(--ed-muted);
+  font-size: 11px;
+}
+
+.fl-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fl-empty {
+  margin: 0;
+  padding: 10px 2px;
+  font-size: 12px;
+  color: var(--ed-muted);
+}
+
+/* 输入框：与浮层同一套边角与配色 */
+.fl-input {
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--ed-fg);
+  background: var(--ed-bg);
+  border: 1px solid var(--ed-line);
+  border-radius: 8px;
+}
+
+.fl-input:focus {
+  outline: none;
+  border-color: var(--ed-accent);
+}
+
+/* dock 上的小角标（"3 张待定位"） */
+.dock-badge {
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--ed-accent-ink);
+  background: var(--ed-accent);
+  border-radius: 999px;
+}
+
+/* ── 来源选择器 ───────────────────────────────────────────────── */
+
+.fl-chip-label {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--ed-muted);
+}
+
+.source-current {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-caret {
+  font-size: 9px;
+  color: var(--ed-muted);
+}
+
+.source-group + .source-group {
+  margin-top: 6px;
+}
+
+.source-group-title {
+  margin: 0 0 4px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  color: var(--ed-muted);
+}
+
+.source-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.source-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 7px 9px;
+  font-family: inherit;
+  text-align: left;
+  color: var(--ed-fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.source-item:hover {
+  background: var(--ed-surface-hover);
+  border-color: var(--ed-line);
+}
+
+.source-item:focus-visible {
+  outline: 2px solid var(--ed-accent);
+  outline-offset: 1px;
+}
+
+.source-item-label {
+  font-size: 12px;
+}
+
+.source-item-hint {
+  font-size: 10px;
+  color: var(--ed-muted);
+}
+
+/* ── 照片托盘 ─────────────────────────────────────────────────── */
+
+.photo-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 12px;
+}
+
+.photo-tray-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ed-muted);
+}
+
+.photo-tray-pending {
+  color: var(--ed-danger);
+}
+
+.photo-tray-ok {
+  color: var(--ed-accent);
+}
+
+.photo-tray-grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+  gap: 8px;
+}
+
+.photo-tile {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  background: var(--ed-surface-hover);
+  border: 1px solid var(--ed-line);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.photo-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.photo-tile-blank {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: repeating-linear-gradient(
+    45deg,
+    transparent,
+    transparent 6px,
+    var(--ed-line) 6px,
+    var(--ed-line) 7px
+  );
+}
+
+.photo-tile:hover {
+  border-color: var(--ed-accent);
+}
+
+.photo-tile.is-active,
+.photo-tile.is-placing {
+  border-color: var(--ed-accent);
+  box-shadow: 0 0 0 2px var(--ed-accent-soft);
+}
+
+/* 未定位：虚边框 + 压暗，一眼能数出来有几张没放 */
+.photo-tile.is-pending {
+  border-style: dashed;
+}
+
+.photo-tile.is-pending img {
+  opacity: 0.65;
+}
+
+.photo-tile-badge {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  font-size: 9px;
+  line-height: 14px;
+  color: #fff;
+  background: rgba(180, 35, 24, 0.86);
+  border-radius: 999px;
+}
+
+.photo-tile-badge.is-ok {
+  background: rgba(15, 23, 42, 0.68);
+}
+
+.photo-tray-add {
+  align-self: flex-start;
+}
+
+.photo-tray-empty {
+  padding: 18px 14px;
+  font-size: 12px;
+  color: var(--ed-muted);
+}
+
+/* ── 文字版抽屉内容 ───────────────────────────────────────────── */
+
+/* 抽屉里不再有整页外壳：去掉绝对定位与外边距，交给 `.fl-drawer-body` 滚 */
+.editor--in-drawer {
+  position: static;
+  inset: auto;
+  background: transparent;
+  /* 撑满抽屉内容区，并自己管滚动：否则整块 body 一起滚，
+     "操作条常驻底部"就变成"要滚到底才看得见" */
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 抽屉内容区不再自己滚（改成编辑器内部滚），避免两层滚动条 */
+.fl-drawer-body:has(> .editor--in-drawer) {
+  overflow: hidden;
+}
+
+.editor--in-drawer .editor-days {
+  padding: 10px;
+}
+
+.editor--in-drawer .editor-day-title {
+  margin-top: 10px;
+}
+
+/* 抽屉里的行：窄到 292px 时，那条四列网格会把"张 / 到下一站"挤成竖排。
+   改成可换行的 flex：缩略图 + 名称一行，交通与操作各占一行。 */
+.editor--in-drawer .editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+}
+
+.editor--in-drawer .editor-thumb {
+  width: 48px;
+  height: 40px;
+  flex-shrink: 0;
+}
+
+.editor--in-drawer .editor-main {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.editor--in-drawer .editor-transport {
+  flex: 1 1 100%;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.editor--in-drawer .editor-transport select {
+  flex: 1;
+}
+
+.editor--in-drawer .editor-row-actions {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.editor--in-drawer .editor-photos {
+  flex: 1 1 100%;
+  margin-top: 2px;
+}
+
+/* 抽屉底部那条操作（尺度 + 播放）：DOM 里靠前，用 order 挪到最后，
+   这样滚动区域在上、操作条常驻在下 */
+.editor--in-drawer .drawer-actions {
+  order: 99;
+}
+
+.drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--ed-line);
+}
+
+/* 抽屉窄：分段按钮占满一行，播放按钮右侧对齐；文字绝不换行（"自动"竖排过） */
+.drawer-actions .scope-switch {
+  flex: 1 1 100%;
+}
+
+.drawer-actions .scope-switch .btn,
+.drawer-actions .btn {
+  white-space: nowrap;
+}
+
+.drawer-actions .btn-primary {
+  margin-left: auto;
+}

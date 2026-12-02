@@ -18,6 +18,7 @@
 import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { fireEvent } from '@testing-library/react';
 
 import App from './App';
 
@@ -37,32 +38,104 @@ afterEach(() => {
 });
 
 describe('dark App smoke', () => {
-  it('landing → 演示轨迹 → 播放（jsdom 里 canvas 不可用也不许崩）', async () => {
+  it('进来就是地图工作台（默认演示案例），点播放才播放', async () => {
     await act(async () => {
       root.render(<App />);
     });
+
+    // 阶段 22：没有封面页了。首屏就是画布 + 浮层
     expect(container.querySelector('.theme-dark')).not.toBeNull();
-    expect(container.textContent).toContain('用演示轨迹开始');
-    expect(container.textContent).toContain('从系统相册导入');
+    expect(container.querySelector('.canvas-editor')).not.toBeNull();
+    expect(container.textContent).not.toContain('用演示轨迹开始');
 
-    const demoButton = Array.from(container.querySelectorAll('button')).find(
-      (b) => (b.textContent ?? '').trim() === '用演示轨迹开始',
-    );
-    await act(async () => {
-      demoButton?.click();
-    });
-    // 演示列表出现
-    expect(container.querySelectorAll('.demo-card').length).toBe(2);
+    // 默认演示案例已经折成草稿：地图上有钉子
+    expect(container.querySelectorAll('.stop-marker').length).toBeGreaterThan(0);
+    // 左上角有返回/重来，右上或底部有播放
+    expect(container.querySelector('[data-testid="workspace-back"]')).not.toBeNull();
+    expect(container.querySelector('[data-action="play"]')).not.toBeNull();
 
-    const firstDemo = container.querySelector<HTMLButtonElement>('.demo-card');
+    // 换来源在浮层里，不再是一整个首页
+    expect(container.querySelector('[data-testid="source-picker-trigger"]')).not.toBeNull();
+
     await act(async () => {
-      firstDemo?.click();
+      container.querySelector<HTMLElement>('[data-action="play"]')?.click();
     });
-    // 进入播放页：时间轴与控制都在
+
+    // 播放页：时间轴与控制都在
     expect(container.querySelector('.play')).not.toBeNull();
     expect(container.querySelector('.timeline')).not.toBeNull();
     expect(container.querySelector('.hud')).not.toBeNull();
     expect(container.textContent).toContain('导出视频');
     expect(container.textContent).toContain('重播');
+  });
+
+  it('来源搜索词：关掉浮层再打开还在（返回不丢输入）', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+
+    // 打开来源浮层
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="source-picker-trigger"]')?.click();
+    });
+    const input = container.querySelector<HTMLInputElement>('[aria-label="搜索来源"]');
+    expect(input).not.toBeNull();
+
+    await act(async () => {
+      fireEvent.change(input!, { target: { value: '青甘' } });
+    });
+    expect(input!.value).toBe('青甘');
+
+    // 关掉浮层（再点一次来源块）
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="source-picker-trigger"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="source-picker-panel"]')).toBeNull();
+
+    // 再打开：搜索词还在（它存在导航栈的 textDrafts 里，不是组件 state）
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="source-picker-trigger"]')?.click();
+    });
+    const again = container.querySelector<HTMLInputElement>('[aria-label="搜索来源"]');
+    expect(again?.value).toBe('青甘');
+    // 过滤结果也跟着恢复，而不是退回全量列表
+    expect(container.querySelector('[data-source-id="demo:qinggan-loop"]')).not.toBeNull();
+    expect(container.querySelector('[data-source-id="demo:jiangnan-watertown"]')).toBeNull();
+  });
+
+  it('打开两层浮层：返回一次只退一层（不跳到底）', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+
+    // 第一层：照片托盘
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-action="photo-tray"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).not.toBeNull();
+
+    // 第二层：文字版（从 dock 打开，叠在托盘之上）
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-view-switch="list"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="list-drawer"]')).not.toBeNull();
+    // 两个抽屉同时在：这就是"叠层"，不是替换
+    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).not.toBeNull();
+
+    // 返回一次 → 只关最上面那层
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="workspace-back"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="list-drawer"]')).toBeNull();
+    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).not.toBeNull();
+
+    // 再返回 → 关掉托盘，回到地图
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="workspace-back"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).toBeNull();
+    expect(container.querySelector('.canvas-editor')).not.toBeNull();
+    // 草稿没被返回清空：地图上仍然有站点
+    expect(container.querySelectorAll('.stop-marker').length).toBeGreaterThan(0);
   });
 });

@@ -60,7 +60,7 @@ describe('light App —— 嵌入版进编辑器', () => {
     expect(container.querySelector('[data-action="add-photos"]')).not.toBeNull();
   });
 
-  it('地图版 ⇄ 文字版可以互切，两个方向都有按钮', async () => {
+  it('文字版是抽屉：打开 → 关掉 → 回到地图，站点一个不少', async () => {
     await render();
 
     const toList = container.querySelector<HTMLElement>('[data-view-switch="list"]');
@@ -68,26 +68,36 @@ describe('light App —— 嵌入版进编辑器', () => {
     await act(async () => {
       fireEvent.click(toList!);
     });
+    // 抽屉出现，地图仍在底层（不是整页替换）
+    expect(container.querySelector('[data-testid="list-drawer"]')).not.toBeNull();
     expect(container.querySelector('.editor')).not.toBeNull();
-    expect(container.querySelector('.canvas-editor')).toBeNull();
-    // 文字版里也要有"加照片"，不能只有地图版能加
-    expect(container.querySelector('[data-action="add-photos"]')).not.toBeNull();
-
-    const toCanvas = container.querySelector<HTMLElement>('[data-view-switch="canvas"]');
-    expect(toCanvas).not.toBeNull();
-    await act(async () => {
-      fireEvent.click(toCanvas!);
-    });
     expect(container.querySelector('.canvas-editor')).not.toBeNull();
-    expect(container.querySelector('.editor')).toBeNull();
+
+    const close = container.querySelector<HTMLElement>(
+      '[data-testid="list-drawer"] .fl-icon-btn',
+    );
+    await act(async () => {
+      fireEvent.click(close!);
+    });
+    expect(container.querySelector('[data-testid="list-drawer"]')).toBeNull();
+    expect(container.querySelector('.canvas-editor')).not.toBeNull();
   });
 
-  it('每个非根页面都有「← 返回」（编辑页是顶层，它的返回是关闭/回主应用）', async () => {
+  it('照片托盘是抽屉：能从底部 dock 打开，未定位照片标「待定位」', async () => {
     await render();
-    const back = Array.from(container.querySelectorAll('button')).find((node) =>
-      (node.textContent ?? '').includes('返回'),
-    );
-    expect(back).toBeDefined();
+    const tray = container.querySelector<HTMLElement>('[data-action="photo-tray"]');
+    expect(tray).not.toBeNull();
+    await act(async () => {
+      fireEvent.click(tray!);
+    });
+    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).not.toBeNull();
+  });
+
+  it('左上角有返回块（栈空时是"退出"，不是把自己退到空白页）', async () => {
+    await render();
+    const back = container.querySelector<HTMLElement>('[data-testid="workspace-back"]');
+    expect(back).not.toBeNull();
     expect((back!.textContent ?? '').trim().startsWith('←')).toBe(true);
+    expect((back!.textContent ?? '').trim()).toContain('退出');
   });
 });

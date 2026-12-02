@@ -10,27 +10,68 @@
  */
 
 .studio-embed-root {
-  display: flex;
-  height: 100%;
-  min-height: 0;
-  flex-direction: column;
+  /* 阶段 22：不再是一条顶栏 + 一块 iframe，而是 iframe 铺满 + 几个浮块。
+     背景与子应用的地图同色，切换瞬间不会闪一块白。 */
+  position: fixed;
+  inset: 0;
   background: hsl(var(--background, 0 0% 100%));
   color: hsl(var(--foreground, 0 0% 9%));
 }
 
-.studio-embed-bar {
-  display: flex;
-  flex-shrink: 0;
+.studio-embed-body {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+}
+
+/* 关闭块：右上角，圆角半透明，与子应用的浮层同一套观感 */
+.studio-embed-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 20;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 16px;
-  border-bottom: 1px solid hsl(var(--border, 0 0% 88%));
-  background: hsl(var(--background, 0 0% 100%));
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  color: hsl(var(--foreground, 0 0% 9%));
+  background: hsl(var(--background, 0 0% 100%) / 0.88);
+  border: 1px solid hsl(var(--border, 0 0% 88%));
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgb(15 23 42 / 0.16);
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.studio-embed-close:hover {
+  transform: scale(1.05);
+  box-shadow: 0 8px 22px rgb(15 23 42 / 0.22);
+}
+
+.studio-embed-close:focus-visible {
+  outline: 2px solid hsl(var(--primary, 221 83% 53%));
+  outline-offset: 2px;
 }
 
 .studio-embed-heading {
-  min-width: 0;
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  max-width: min(520px, calc(100vw - 96px));
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid hsl(var(--border, 0 0% 88%));
+  background: hsl(var(--background, 0 0% 100%) / 0.9);
+  box-shadow: 0 6px 18px rgb(15 23 42 / 0.12);
+  backdrop-filter: blur(8px);
 }
 
 .studio-embed-title {
@@ -52,30 +93,6 @@
   white-space: nowrap;
 }
 
-.studio-embed-close {
-  display: inline-flex;
-  flex-shrink: 0;
-  height: 32px;
-  width: 32px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  border: 1px solid hsl(var(--border, 0 0% 88%));
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  transition: background-color 120ms ease;
-}
-
-.studio-embed-close:hover {
-  background: hsl(var(--accent, 0 0% 95%));
-}
-
-.studio-embed-close:focus-visible {
-  outline: 2px solid hsl(var(--primary, 164 41% 31%));
-  outline-offset: 2px;
-}
-
 /**
  * DialogContent 自带一个右上角的关闭按钮（`components/ui/dialog.tsx` 里固定渲染），
  * 而这里是**全屏**布局：它会精确压在本组件的关闭按钮上。
@@ -87,6 +104,18 @@
 }
 
 .studio-embed-notice {
+  position: absolute;
+  /* 右上：关闭块正下方。左边那条留给子应用自己的状态块（返回/来源/跨度），
+     两个提示各占一侧，谁也不会压住谁 */
+  right: 14px;
+  top: 58px;
+  z-index: 15;
+  max-width: min(360px, calc(100vw - 140px));
+  border-radius: 999px;
+  border: 1px solid hsl(var(--border, 0 0% 88%));
+  background: hsl(var(--background, 0 0% 100%) / 0.92);
+  box-shadow: 0 6px 18px rgb(15 23 42 / 0.14);
+  backdrop-filter: blur(8px);
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -95,14 +124,20 @@
   font-size: 11px;
   line-height: 1.6;
   color: hsl(var(--muted-foreground, 0 0% 42%));
-  border-bottom: 1px solid hsl(var(--border, 0 0% 88%));
 }
 
 .studio-embed-error {
-  flex-shrink: 0;
-  padding: 10px 16px;
-  border-bottom: 1px solid hsl(var(--border, 0 0% 88%));
-  background: hsl(var(--destructive, 6 50% 47%) / 0.08);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 30;
+  width: min(460px, calc(100vw - 64px));
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid hsl(var(--border, 0 0% 88%));
+  background: hsl(var(--background, 0 0% 100%) / 0.98);
+  box-shadow: 0 18px 44px rgb(15 23 42 / 0.24);
 }
 
 .studio-embed-error-text {
@@ -121,12 +156,6 @@
   font-size: 11px;
   line-height: 1.6;
   color: hsl(var(--muted-foreground, 0 0% 42%));
-}
-
-.studio-embed-body {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
 }
 
 .studio-embed-frame {

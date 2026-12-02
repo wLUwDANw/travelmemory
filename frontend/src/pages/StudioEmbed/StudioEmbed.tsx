@@ -35,7 +35,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
 
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../components/ui/dialog';
+import { Dialog, DialogContent } from '../../components/ui/dialog';
 import { toast } from '../../components/ui/use-toast';
 import { importJourneyToMain } from '../../services/journey-import/journeyToTrip';
 import { resolveNativeBridge } from '../../services/native';
@@ -369,24 +369,41 @@ export function StudioEmbed({
         className="studio-embed-content left-0 top-0 h-[100dvh] w-screen max-w-none translate-x-0 translate-y-0 gap-0 rounded-none border-0 p-0"
         aria-describedby="studio-embed-desc"
       >
+        {/* 阶段 22：**没有顶栏**。
+            原来这里是一条"标题 + 关闭"的横条，用户的原话是"像打开了一个新网页"。
+            现在 iframe 直接铺满，只有一枚浮在右上的关闭块 —— 与子应用自己的浮层
+            是同一套视觉（圆角、半透明、投影），看起来是一张地图上的工具，不是一个页面。 */}
         <div className="studio-embed-root">
-          <header className="studio-embed-bar">
-            <div className="studio-embed-heading">
-              <DialogTitle className="studio-embed-title">{host.title}</DialogTitle>
-              <DialogDescription id="studio-embed-desc" className="studio-embed-subtitle">
-                {subtitle}
-              </DialogDescription>
-            </div>
-            <button
-              type="button"
-              className="studio-embed-close"
-              onClick={onClose}
-              aria-label="关闭小应用"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </header>
+          <div className="studio-embed-body">
+            {/* 关键：`open` 为 false 时**不渲染** iframe —— 子文档被整体销毁（E7）。
+                `ref={setIframeEl}` 是 callback ref：React 在挂载时传元素、卸载时传 null，
+                这就是建桥 effect 需要的"iframe 已存在"信号。 */}
+            {open ? (
+              <iframe
+                ref={setIframeEl}
+                title={host.title}
+                src={src}
+                allow="camera; fullscreen"
+                className="studio-embed-frame"
+                onLoad={() => {
+                  // 只服务于超时文案：能区分"页面根本没起来"与"起来了但不回应"
+                  loadedRef.current = true;
+                }}
+              />
+            ) : null}
+          </div>
 
+          <button
+            type="button"
+            className="studio-embed-close"
+            onClick={onClose}
+            aria-label="关闭轨迹演示"
+            title="关闭并回到地图"
+          >
+            <X className="h-4 w-4" />
+          </button>
+
+          {/* 状态只在"还没就绪"或"出错"时出现，就绪后彻底让位给地图 */}
           {busyText && (
             <div className="studio-embed-notice" role="status">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -416,24 +433,13 @@ export function StudioEmbed({
             </div>
           )}
 
-          <div className="studio-embed-body">
-            {/* 关键：`open` 为 false 时**不渲染** iframe —— 子文档被整体销毁（E7）。
-                `ref={setIframeEl}` 是 callback ref：React 在挂载时传元素、卸载时传 null，
-                这就是建桥 effect 需要的"iframe 已存在"信号。 */}
-            {open ? (
-              <iframe
-                ref={setIframeEl}
-                title={host.title}
-                src={src}
-                allow="camera; fullscreen"
-                className="studio-embed-frame"
-                onLoad={() => {
-                  // 只服务于超时文案：能区分"页面根本没起来"与"起来了但不回应"
-                  loadedRef.current = true;
-                }}
-              />
-            ) : null}
-          </div>
+          {/* 标题与握手状态：只在没就绪时给一行，就绪后由子应用自己的浮层接管 */}
+          {!ready && (
+            <div className="studio-embed-heading" aria-hidden={ready}>
+              <span className="studio-embed-title">{host.title}</span>
+              <span className="studio-embed-subtitle">{subtitle}</span>
+            </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>

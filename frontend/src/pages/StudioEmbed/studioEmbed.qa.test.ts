@@ -9,7 +9,7 @@
  *  桥就永远不会被创建，而所有单测都不会红。这个文件就是钉住那一环的。
  *
  *  断言口径（与产品文案一致）：
- *    - 收到合法的 `ready` → 副标题从「正在与小应用握手…」变成「已传入 N 张缩略图」；
+ *    - 收到合法的 `ready` → 顶栏整条撤掉（阶段 22 起没有顶栏，只剩 iframe + 右上关闭块）；
  *    - 5 秒内没收到 → 出现「握手超时」错误卡片（用户能看懂的那条）。
  *
  *  注意：这里**不**断言"小应用侧收到了 init"（那要真浏览器，见 QA 报告 C4）。
@@ -37,8 +37,9 @@ function renderEmbed(): { iframe: () => HTMLIFrameElement | null } {
   };
 }
 
+/** 未就绪时那块状态浮块的文字（阶段 22 起没有常驻顶栏，只有 `!ready` 时才出现）。 */
 function subtitleText(): string {
-  return document.querySelector('#studio-embed-desc')?.textContent ?? '';
+  return document.querySelector('.studio-embed-subtitle')?.textContent ?? '';
 }
 
 function dispatchReady(source: Window | null, origin = STUDIO_ORIGIN): void {
@@ -69,7 +70,7 @@ describe('StudioEmbed —— 握手接线', () => {
     expect(src).toContain('parentOrigin=');
   });
 
-  it('iframe 挂载后，来自它的 ready 必须能把桥激活（副标题变成"已传入 N 张"）', async () => {
+  it('iframe 挂载后，来自它的 ready 必须能把桥激活（顶栏撤掉、只剩地图）', async () => {
     const view = renderEmbed();
 
     // iframe 由 Portal 二次渲染后才出现；等它出现是这条用例的前提
@@ -80,9 +81,18 @@ describe('StudioEmbed —— 握手接线', () => {
     const contentWindow = iframe!.contentWindow;
     expect(contentWindow).not.toBeNull();
 
+    // 未就绪时有一块状态浮块
+    expect(subtitleText().length).toBeGreaterThan(0);
+
     dispatchReady(contentWindow);
 
-    await waitFor(() => expect(subtitleText()).toContain('已传入'), { timeout: 3000 });
+    await waitFor(
+      () => expect(document.querySelector('.studio-embed-heading')).toBeNull(),
+      { timeout: 3000 },
+    );
+    // 就绪后：iframe 还在，关闭块还在，状态块全部让位给地图
+    expect(view.iframe()).not.toBeNull();
+    expect(document.querySelector('[aria-label="关闭轨迹演示"]')).not.toBeNull();
   });
 
   it('来自错误 origin 的 ready 不得激活桥', async () => {
@@ -91,9 +101,9 @@ describe('StudioEmbed —— 握手接线', () => {
 
     dispatchReady(view.iframe()!.contentWindow, 'https://evil.example');
 
-    // 给足一帧的时间，确认状态没被推动
+    // 给足一帧的时间，确认状态没被推动（未就绪的浮块还在）
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(subtitleText()).toContain('正在与小应用握手');
+    expect(document.querySelector('.studio-embed-heading')).not.toBeNull();
   });
 
   it('5 秒内收不到 ready → 出现"握手超时"错误卡片', async () => {

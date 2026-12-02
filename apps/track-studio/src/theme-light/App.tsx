@@ -65,21 +65,31 @@ import {
 } from '../core/editorHistory';
 import { CanvasEditor } from '../editor/CanvasEditor';
 import { ListEditor } from '../editor/ListEditor';
+import { PhotoTray, trayPhotos } from '../editor/PhotoTray';
+import { SourcePicker, type SourceGroup } from '../editor/SourcePicker';
+import { FloatingDrawer } from '../ui/floating/Floating';
+import { demoSummaries, demoToDraft } from '../core/demoSources';
+import {
+  canBack as navCanBack,
+  createNav,
+  dropLayer,
+  popFrame,
+  pushFrame,
+  setSelectedPhoto,
+  setTextDraft,
+  type NavState,
+} from '../navigation/workspaceNav';
 import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
-import { LocationEditor } from './pages/LocationEditor';
 import { DonePanel } from './ui/DonePanel';
 import { EmbedGuidance } from './ui/EmbedGuidance';
 import { PlayStage } from './ui/PlayStage';
 import './styles.css';
 
-/** `location` 是补全照片位置页：从编辑页进，补完/跳过都回编辑页。 */
-type Mode = 'edit' | 'location' | 'play' | 'done';
+/** 阶段 22：补坐标改成"在当前地图上点一下"，`location` 整页态已退役。 */
+type Mode = 'edit' | 'play' | 'done';
 
 /** 导出/播放时用的旅程标题。track-studio 不采集标题（那是 TrailShare 的事）。 */
 const JOURNEY_TITLE = '我的旅程';
-
-/** 编辑器两个视图。嵌入版进入即地图版（用户要求"点演示轨迹就直接进画布"）。 */
-type EditorView = 'list' | 'canvas';
 
 /**
  * 浅色（嵌入版）界面主体。
@@ -100,7 +110,12 @@ function ThemeLightApp(): JSX.Element {
   const [history, setHistory] = useState<HistoryState<EditableJourney>>(() =>
     createHistory(createEmptyDraft(JOURNEY_TITLE)),
   );
-  const [editorView, setEditorView] = useState<EditorView>('canvas');
+
+  /** 工作台导航栈：所有浮层 push 一帧，返回就是 pop（草稿与输入都不动）。 */
+  const [nav, setNav] = useState<NavState>(createNav);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  /** 正在等"点地图定位置"的那张照片。 */
+  const [placingPhotoId, setPlacingPhotoId] = useState<string | null>(null);
   const [embedded, setEmbedded] = useState(false);
   /** 是否收到过主应用的 `init`。没收到时编辑器显示"正在接收"，而不是"没有照片"。 */
   const [initReceived, setInitReceived] = useState(false);
@@ -271,14 +286,19 @@ function ThemeLightApp(): JSX.Element {
 
   const handleGenerate = useCallback(() => setMode('play'), []);
   const handleBackToEdit = useCallback(() => setMode('edit'), []);
-  const handleOpenLocationEditor = useCallback(() => setMode('location'), []);
 
-  const handleApplyLocation = useCallback(
-    (photoId: string, lat: number, lng: number) => {
-      // 补的是**照片**的坐标，不是站点的手动坐标：用户拖过的站点位置不该被拽回去
-      setHistory((state) => commit(state, setPhotoLocation(state.present, photoId, lat, lng)));
+  /** 点地图给某张照片定位置（补坐标内联化）。 */
+  const handlePlacePhoto = useCallback(
+    (lat: number, lng: number) => {
+      setHistory((state) =>
+        placingPhotoId
+          ? commit(state, setPhotoLocation(state.present, placingPhotoId, lat, lng))
+          : state,
+      );
+      if (placingPhotoId) setNav((state) => setSelectedPhoto(state, placingPhotoId));
+      setPlacingPhotoId(null);
     },
-    [],
+    [placingPhotoId],
   );
 
   const handleExported = useCallback((blob: Blob) => {
@@ -327,13 +347,6 @@ function ThemeLightApp(): JSX.Element {
   const inIframe = typeof window !== 'undefined' && window.parent !== window;
   if (entry === 'embed' && !inIframe) {
     return <EmbedGuidance />;
-  }
-
-  if (mode === 'location') {
-    const photos = draft.stops.flatMap((stop) => stop.photos);
-    return (
-      <LocationEditor photos={photos} onApply={handleApplyLocation} onExit={handleBackToEdit} />
-    );
   }
 
   if (mode === 'play' && journey && journey.track.length > 0) {
@@ -386,28 +399,87 @@ function ThemeLightApp(): JSX.Element {
         ? '正在读取照片…'
         : (identityNote ?? undefined);
 
+  const pendingPhotos = trayPhotos(draft).filter((photo) => !photo.placed).length;
+
+  /** 打开一层浮层（抽屉）。同层重复点不会叠两个。 */
+  const openLayer = (next: 'list' | 'photo-tray'): void => {
+    setNav((state) => pushFrame(state, next));
+  };
+  const closeTop = (): void => {
+    setNav((state) => popFrame(state).nav);
+  };
+  /** 关指定层：两个抽屉可同时开着，点哪个的 × 就关哪个。 */
+  const closeLayer = (target: 'list' | 'photo-tray'): void => {
+    setNav((state) => dropLayer(state, target));
+  };
+
+  /** 同时开两层时收窄，否则窄屏上互相盖住（同深色版的理由）。 */
+  const twoDrawers =
+    nav.stack.filter((frame) => frame.layer === 'list' || frame.layer === 'photo-tray').length > 1;
+  const drawerWidth = twoDrawers ? 292 : 380;
+
+  /**
+   * 左上角返回：栈里有东西就退一层，栈空才"离开这一轮"。
+   * 嵌入时那是请宿主关掉 iframe（`requestClose`），而不是本地清空。
+   */
+  const handleBack = (): void => {
+    if (navCanBack(nav)) {
+      closeTop();
+      return;
+    }
+    setPlacingPhotoId(null);
+    handleClose();
+  };
+
+  const sourceGroups: SourceGroup[] = [
+    {
+      title: '主应用',
+      items: [
+        {
+          id: 'main:library',
+          label: '主应用相册',
+          hint: initReceived ? '选一次就追加进来' : '等待主应用传照片',
+        },
+      ],
+    },
+    {
+      title: '演示案例',
+      items: demoSummaries().map((trip) => ({
+        id: `demo:${trip.id}`,
+        label: trip.title,
+        hint: `${trip.subtitle} · ${trip.photoCount} 张`,
+      })),
+    },
+    { title: '本机', items: [{ id: 'new:local', label: '从本机照片新建' }] },
+  ];
+
+  const handlePickSource = (id: string): void => {
+    if (id === 'main:library') {
+      void handleAddPhotos();
+      return;
+    }
+    if (id === 'new:local') {
+      void handlePickFiles();
+      return;
+    }
+    if (id.startsWith('demo:')) {
+      const next = demoToDraft(id.slice('demo:'.length));
+      if (!next) return;
+      setHistory(createHistory(next));
+      setNav(createNav());
+      setPlacingPhotoId(null);
+    }
+  };
+
   const shared = {
     draft,
-    onPlay: handleGenerate,
-    onBack: handleClose,
     skippedCount,
     tone: 'light' as const,
     onAddPhotos: () => void handleAddPhotos(),
     notice,
-    onFixLocations: handleOpenLocationEditor,
     scopeChoice: draft.viewScopeOverride ?? ('auto' as const),
     onScopeChoiceChange: handleScopeChoice,
   };
-
-  if (editorView === 'list') {
-    return (
-      <ListEditor
-        {...shared}
-        onChange={applyDraft}
-        onOpenCanvas={() => setEditorView('canvas')}
-      />
-    );
-  }
 
   return (
     <CanvasEditor
@@ -418,7 +490,71 @@ function ThemeLightApp(): JSX.Element {
       onRedo={handleRedo}
       canUndo={canUndo(history)}
       canRedo={canRedo(history)}
-      onOpenList={() => setEditorView('list')}
+      onOpenList={() => openLayer('list')}
+      onPlay={handleGenerate}
+      onBack={handleBack}
+      backLabel={navCanBack(nav) ? '← 返回' : '← 退出'}
+      onOpenPhotoTray={() => openLayer('photo-tray')}
+      pendingPhotoCount={pendingPhotos}
+      highlightedPhotoId={nav.selectedPhotoId}
+      placingPhotoId={placingPhotoId}
+      onPlacePhoto={handlePlacePhoto}
+      onCancelPlacing={() => setPlacingPhotoId(null)}
+      sourceSlot={
+        <SourcePicker
+          currentLabel={embedded ? '主应用轨迹演示' : '本机照片'}
+          groups={sourceGroups}
+          open={sourceOpen}
+          onOpenChange={setSourceOpen}
+          onPick={handlePickSource}
+          query={nav.textDrafts['source-query'] ?? ''}
+          onQueryChange={(next) => setNav((state) => setTextDraft(state, 'source-query', next))}
+        />
+      }
+      drawerSlot={
+        <>
+          {nav.stack.some((frame) => frame.layer === 'list') && (
+            <FloatingDrawer
+              side="right"
+              title="文字版"
+              onClose={() => closeLayer('list')}
+              width={drawerWidth}
+                  testId="list-drawer"
+            >
+              <ListEditor
+                variant="drawer"
+                draft={draft}
+                onChange={applyDraft}
+                onPlay={handleGenerate}
+                onBack={closeTop}
+                skippedCount={skippedCount}
+                onAddPhotos={() => void handleAddPhotos()}
+                scopeChoice={shared.scopeChoice}
+                onScopeChoiceChange={handleScopeChoice}
+              />
+            </FloatingDrawer>
+          )}
+          {nav.stack.some((frame) => frame.layer === 'photo-tray') && (
+            <FloatingDrawer
+              side="left"
+              title="照片"
+              onClose={() => closeLayer('photo-tray')}
+              width={320}
+              testId="photo-tray-drawer"
+            >
+              <PhotoTray
+                draft={draft}
+                selectedPhotoId={nav.selectedPhotoId}
+                placingPhotoId={placingPhotoId}
+                onSelect={(photoId) => setNav((state) => setSelectedPhoto(state, photoId))}
+                onLocate={(photoId) => setPlacingPhotoId(photoId)}
+                onAddPhotos={() => void handleAddPhotos()}
+              />
+            </FloatingDrawer>
+          )}
+        </>
+      }
     />
   );
 }
+

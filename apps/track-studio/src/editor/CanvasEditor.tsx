@@ -17,7 +17,7 @@
  * 拖动中走 `onPreview`（只改现状），松手走 `onCommit`（压一次历史）。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import {
   TRANSPORT_MODES,
@@ -37,7 +37,14 @@ import {
   type EditableStop,
 } from '../core/editorModel';
 import { screenToWgs84, stopToScreen, viewForStops } from './canvasGeometry';
-import { createGridMap, type GridMapController } from '../map/gridMap';
+import { createEditorMap } from '../map/editorMap';
+import type { GridMapController } from '../map/gridMap';
+import {
+  ChipTab,
+  FloatingActionDock,
+  FloatingChip,
+  FloatingPanel,
+} from '../ui/floating/Floating';
 import {
   clusterStops,
   markAsSingle,
@@ -47,6 +54,7 @@ import {
   type ScopeCluster,
 } from '../core/viewScope';
 import './editor.css';
+import './editorWorkbench.css';
 import type { Projection } from '@travelmemory/trail';
 
 export interface CanvasEditorProps {
@@ -83,12 +91,26 @@ export interface CanvasEditorProps {
   scopeChoice?: ScopeChoice;
   onScopeChoiceChange?: (next: ScopeChoice) => void;
   /**
-   * 有照片缺坐标时的批量补点入口。
+   * 正在等"在地图上点一下"的那张照片（阶段 22：补坐标内联化）。
    *
-   * 不传就不显示 —— 深色独立版靠画布拖动定位，没有这个页面；
-   * 浅色嵌入版有（`LocationEditor` 能地图点选，比拖站点精确）。
+   * 非空时点地图不再放新站，而是给这张照片写坐标；Esc 取消。
+   * 取消只退出这个状态，**不删照片、不动草稿**。
    */
-  onFixLocations?: () => void;
+  placingPhotoId?: string | null;
+  onPlacePhoto?: (lat: number, lng: number) => void;
+  onCancelPlacing?: () => void;
+  /** 打开照片托盘（抽屉）。不传则不显示那个按钮。 */
+  onOpenPhotoTray?: () => void;
+  /** 托盘里还剩几张没定位（给按钮上的角标）。 */
+  pendingPhotoCount?: number;
+  /** 托盘里选中的照片：画布上对应站点加一圈高亮（"我刚点的是哪一个"）。 */
+  highlightedPhotoId?: string | null;
+  /** 左上角返回块的文案与语义由父组件决定（返回上一级 / 退出模块）。 */
+  backLabel?: string;
+  /** 来源选择器插槽（`SourcePicker`）。放进来是为了让画布不依赖导航实现。 */
+  sourceSlot?: ReactNode;
+  /** 抽屉插槽（文字版 / 照片托盘）。 */
+  drawerSlot?: ReactNode;
 }
 
 /** 视口尺寸兜底：jsdom 里 `clientWidth` 恒为 0，没有它站点会全叠在 (0,0)。 */
@@ -109,9 +131,17 @@ export function CanvasEditor({
   tone = 'dark',
   onAddPhotos,
   notice,
-  onFixLocations,
   scopeChoice = 'auto',
   onScopeChoiceChange,
+  placingPhotoId = null,
+  onPlacePhoto,
+  onCancelPlacing,
+  onOpenPhotoTray,
+  pendingPhotoCount = 0,
+  highlightedPhotoId = null,
+  backLabel = '← 返回',
+  sourceSlot,
+  drawerSlot,
 }: CanvasEditorProps): JSX.Element {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<GridMapController | null>(null);
@@ -153,6 +183,11 @@ export function CanvasEditor({
    * 只自动做**一次**：之后用户自己平移/缩放过的视野不能被下一张照片拽回去。
    */
   const fittedRef = useRef(false);
+  /** 补坐标态：建图 effect 只跑一次，点击回调里必须读 ref 才能拿到最新值。 */
+  const placingRef = useRef<string | null>(placingPhotoId);
+  placingRef.current = placingPhotoId;
+  const placePhotoRef = useRef(onPlacePhoto);
+  placePhotoRef.current = onPlacePhoto;
 
   /* ── 建图（只建一次） ─────────────────────────────────────── */
   useEffect(() => {
@@ -166,13 +201,12 @@ export function CanvasEditor({
       height: Math.round(rect.height) || FALLBACK_SIZE.height,
     });
     setView({ ...initial.center, zoom: initial.zoom });
-    const controller = createGridMap(host, {
+    // 编辑态地图走统一策略（`map/editorMap.ts`）：固定格网 + WGS84。
+    // 不用高德做编辑底图的原因写在那个文件的头部（坐标往返误差会让钉子落点偏移）。
+    const controller = createEditorMap(host, {
       center: initial.center,
       zoom: initial.zoom,
-      // 编辑平面用 WGS84：省界会被换成 WGS84 再画，于是"屏幕点 → 坐标"不需要 GCJ 偏移
-      coordinateSystem: 'wgs84',
       interactive: true,
-      paintGrid: true,
       outline: true,
       palette: tone,
       onViewChange: (next) => setView(next),
@@ -180,6 +214,11 @@ export function CanvasEditor({
     controllerRef.current = controller;
     if (placedPoints(draftRef.current).length > 0) fittedRef.current = true;
     controller.onClick((lng, lat) => {
+      // 补坐标态：这一下是"给某张照片定位置"，不是"放一个新站"
+      if (placingRef.current) {
+        placePhotoRef.current?.(lat, lng);
+        return;
+      }
       const next = addStopAt(draftRef.current, lat, lng);
       const added = next.stops[next.stops.length - 1];
       setSelectedId(added ? added.id : null);
@@ -192,6 +231,18 @@ export function CanvasEditor({
     // 只建一次：`onCommit` 用 ref 语义（上面的 draftRef）避免重建整张图
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /* 补坐标态下 Esc 取消：只退出这个状态，不删照片、不动草稿 */
+  useEffect(() => {
+    if (!placingPhotoId) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      onCancelPlacing?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [placingPhotoId, onCancelPlacing]);
 
   /* ── 尺寸（窗口拉伸 / 手机旋转后标记要重算） ─────────────── */
   useEffect(() => {
@@ -287,10 +338,18 @@ export function CanvasEditor({
     return map;
   }, [draft.stops]);
 
+  /** 托盘选中的照片落在哪个站上（画布给这个站加高亮）。 */
+  const highlightedPhotoStopId = useMemo(() => {
+    if (!highlightedPhotoId) return null;
+    const hit = draft.stops.find((stop) =>
+      stop.photos.some((photo) => photo.id === highlightedPhotoId),
+    );
+    return hit?.id ?? null;
+  }, [highlightedPhotoId, draft.stops]);
+
   const selected = draft.stops.find((stop) => stop.id === selectedId) ?? null;
   const selectedCluster =
     scopeView.clusters.find((cluster) => cluster.id === selectedClusterId) ?? null;
-  const placed = draft.stops.filter((stop) => stopCoordinate(stop) !== null);
 
   /** 一个可见项的锚点：气泡用中心，单站用站点坐标。 */
   const anchorOf = (item: (typeof items)[number]): { lat: number; lng: number } | null => {
@@ -316,75 +375,7 @@ export function CanvasEditor({
 
   return (
     <div className="canvas-editor">
-      <header className="editor-toolbar">
-        <button type="button" className="btn btn-ghost" onClick={onBack}>
-          ← 返回
-        </button>
-        <div className="editor-title">
-          {draft.title} · {draft.stops.length} 站 / {placed.length} 个有位置
-          {scopeView.clusters.length > 0 && ` · ${scopeView.clusters.length} 个气泡`}
-        </div>
-        <div className="editor-actions">
-          <button type="button" className="btn btn-ghost" onClick={onUndo} disabled={!canUndo}>
-            撤销
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={onRedo} disabled={!canRedo}>
-            重做
-          </button>
-          {/* 尺度切换：只有父组件能改（要进撤销栈），没传回调就不摆假控件 */}
-          {onScopeChoiceChange && (
-            <div className="scope-switch" role="group" aria-label="视图尺度">
-              {(
-                [
-                  ['auto', '自动'],
-                  ['macro', '宏观'],
-                  ['micro', '微观'],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={`btn btn-ghost${scopeChoice === value ? ' is-active' : ''}`}
-                  data-scope-choice={value}
-                  aria-pressed={scopeChoice === value}
-                  onClick={() => onScopeChoiceChange(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-          <button type="button" className="btn" onClick={onOpenList} data-view-switch="list">
-            文字版
-          </button>
-          {onFixLocations && skippedCount > 0 && (
-            <button
-              type="button"
-              className="btn"
-              onClick={onFixLocations}
-              data-action="fix-locations"
-            >
-              补坐标 {skippedCount}
-            </button>
-          )}
-          {onAddPhotos && (
-            <button type="button" className="btn" onClick={onAddPhotos} data-action="add-photos">
-              ＋ 照片
-            </button>
-          )}
-          <button type="button" className="btn btn-primary" onClick={onPlay}>
-            播放轨迹
-          </button>
-        </div>
-      </header>
-
-      {notice ? <p className="editor-hint">{notice}</p> : null}
-      <p className="editor-hint">
-        {/* 尺度说明用 `reason`（人话 + 距离），不写"当前：macro"这种机器词 */}
-        {scopeView.reason}。在画布上点一下放一个新站；拖动站点改位置；点站点可改交通方式。
-        {skippedCount > 0 && ` 还有 ${skippedCount} 张照片没有坐标，播放时会跳过。`}
-      </p>
-
+      {/* 地图铺满整屏，没有任何"额头横条" —— 所有控件都是浮在它上面的小块 */}
       <div className="canvas-stage">
         <div
           ref={hostRef}
@@ -471,11 +462,14 @@ export function CanvasEditor({
           // 站点钉子的封面：这一站第一张有缩略图的照片。
           // 有图就用图（一眼看出是哪儿），没图才退回序号圆点。
           const cover = stop.photos.find((photo) => photo.thumbnailDataUrl)?.thumbnailDataUrl;
+          const highlighted = highlightedPhotoStopId === stop.id;
           return (
             <button
               key={stop.id}
               type="button"
-              className={`stop-marker${active ? ' stop-marker--active' : ''}`}
+              className={`stop-marker${active ? ' stop-marker--active' : ''}${
+                highlighted ? ' stop-marker--highlight' : ''
+              }`}
               style={{ left: screen.x, top: screen.y }}
               aria-label={`站点 ${stop.name}`}
               aria-pressed={active}
@@ -514,14 +508,18 @@ export function CanvasEditor({
           );
         })}
 
-        {/* 空态：画布是空的，用户不知道该点哪里。给"放站"和"加照片"两条明确的路。
-            不遮挡交互 —— 它只在零站点时出现，此时本来也没有可点的东西。 */}
+        {/* 空态：画布是空的，用户不知道该点哪里。给"放站"和"加照片"两条明确的路。 */}
         {draft.stops.length === 0 && (
           <div className="canvas-empty">
             <p className="canvas-empty-title">这张旅程还是空的</p>
             <p>在画布上点一下，就放下第一个站；也可以先导入照片，按拍摄时间自动排成轨迹。</p>
             {onAddPhotos && (
-              <button type="button" className="btn btn-primary" onClick={onAddPhotos}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onAddPhotos}
+                data-action="add-photos"
+              >
                 选择照片
               </button>
             )}
@@ -529,84 +527,184 @@ export function CanvasEditor({
         )}
       </div>
 
-      {selectedCluster && (
-        <div className="canvas-inspector">
-          <strong>站点组</strong>
-          <span>
-            {selectedCluster.members.length} 站 / {selectedCluster.photoCount} 张照片
-          </span>
-          <span className="canvas-inspector-members">
-            {selectedCluster.members.map((member) => member.name).join(' · ')}
-          </span>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            data-action="split-cluster"
-            onClick={() => {
-              // 手动组有 clusterId 可清；自动组没有，只能给成员打"强制单站"标记。
-              // 两条路都必须留下 `scopeHint: 'micro'`，否则下一帧又会被自动合并回去。
-              onCommit(
-                selectedCluster.source === 'manual'
-                  ? splitCluster(draft, selectedCluster.id)
-                  : markAsSingle(
-                      draft,
-                      selectedCluster.members.map((member) => member.id),
-                    ),
-              );
-              setSelectedClusterId(null);
-            }}
-          >
-            拆开这一组
-          </button>
+      {/* 浮层：整层 pointer-events: none，只有具体的块接收事件 —— 地图仍然能点、能拖 */}
+      <div className="fl-layer">
+        <div className="canvas-topbar">
+          <FloatingChip onClick={onBack} testId="workspace-back">
+            {backLabel}
+          </FloatingChip>
+          {sourceSlot}
+          <FloatingChip tone="plain" testId="scope-reason">
+            {scopeView.reason}
+          </FloatingChip>
+          {notice ? (
+            <FloatingChip tone="warn" testId="workspace-notice">
+              {notice}
+            </FloatingChip>
+          ) : null}
+          {skippedCount > 0 ? (
+            <FloatingChip tone="plain" testId="skipped-hint">
+              {skippedCount} 张照片没有坐标，播放时会跳过
+            </FloatingChip>
+          ) : null}
         </div>
-      )}
 
-      {selected && (
-        <div className="canvas-inspector">
-          <strong>{selected.name}</strong>
-          <label className="editor-transport">
-            <span>到下一站</span>
-            <select
-              className="transport-select"
-              aria-label="选中站点的交通方式"
-              value={selected.transportToNext}
-              onChange={(event) =>
-                onCommit(
-                  setTransport(
-                    draft,
-                    selected.id,
-                    event.target.value as (typeof TRANSPORT_MODES)[number],
-                  ),
-                )
-              }
+        {/* 补坐标：不跳页面，就在这张地图上点一下 */}
+        {placingPhotoId ? (
+          <FloatingChip
+            tone="accent"
+            testId="placing-hint"
+            style={{ position: 'absolute', left: '50%', top: '12px', transform: 'translateX(-50%)' }}
+          >
+            点地图给这张照片定位置 · Esc 取消
+            <button
+              type="button"
+              className="fl-inline-btn"
+              data-action="cancel-placing"
+              onClick={() => onCancelPlacing?.()}
             >
-              {TRANSPORT_MODES.map((mode) => (
-                <option key={mode} value={mode}>
-                  {TRANSPORT_STYLE[mode].label}
-                </option>
-              ))}
-            </select>
-          </label>
+              取消
+            </button>
+          </FloatingChip>
+        ) : null}
+
+        <FloatingActionDock corner="bottom-left">
           <button
             type="button"
             className="btn btn-ghost"
-            disabled={selected.manualLat === undefined}
-            onClick={() => onCommit(resetStopLocation(draft, selected.id))}
+            onClick={onUndo}
+            disabled={!canUndo}
+            data-action="undo"
           >
-            恢复自动位置
+            撤销
           </button>
           <button
             type="button"
             className="btn btn-ghost"
-            onClick={() => {
-              onCommit(removeStop(draft, selected.id));
-              setSelectedId(null);
-            }}
+            onClick={onRedo}
+            disabled={!canRedo}
+            data-action="redo"
           >
-            删除这一站
+            重做
           </button>
-        </div>
-      )}
+        </FloatingActionDock>
+
+        <FloatingActionDock corner="bottom-right">
+          {onScopeChoiceChange && (
+            <ChipTab
+              ariaLabel="视图尺度"
+              value={scopeChoice}
+              onChange={onScopeChoiceChange}
+              dataAttr="data-scope-choice"
+              options={[
+                { value: 'auto', label: '自动' },
+                { value: 'macro', label: '宏观' },
+                { value: 'micro', label: '微观' },
+              ]}
+            />
+          )}
+          {onOpenPhotoTray && (
+            <button
+              type="button"
+              className="btn"
+              onClick={onOpenPhotoTray}
+              data-action="photo-tray"
+            >
+              照片
+              {pendingPhotoCount > 0 ? (
+                <span className="dock-badge">{pendingPhotoCount}</span>
+              ) : null}
+            </button>
+          )}
+          <button type="button" className="btn" onClick={onOpenList} data-view-switch="list">
+            文字版
+          </button>
+          <button type="button" className="btn btn-primary" onClick={onPlay} data-action="play">
+            播放
+          </button>
+        </FloatingActionDock>
+
+        {selectedCluster && (
+          <FloatingPanel anchor="top-right" width={300} title="站点组" testId="cluster-inspector">
+            <p className="fl-meta">
+              {selectedCluster.members.length} 站 / {selectedCluster.photoCount} 张照片
+            </p>
+            <p className="fl-meta fl-muted">
+              {selectedCluster.members.map((member) => member.name).join(' · ')}
+            </p>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              data-action="split-cluster"
+              onClick={() => {
+                // 手动组有 clusterId 可清；自动组没有，只能给成员打"强制单站"标记。
+                // 两条路都必须留下 `scopeHint: 'micro'`，否则下一帧又会被自动合并回去。
+                onCommit(
+                  selectedCluster.source === 'manual'
+                    ? splitCluster(draft, selectedCluster.id)
+                    : markAsSingle(
+                        draft,
+                        selectedCluster.members.map((member) => member.id),
+                      ),
+                );
+                setSelectedClusterId(null);
+              }}
+            >
+              拆开这一组
+            </button>
+          </FloatingPanel>
+        )}
+
+        {selected && (
+          <FloatingPanel anchor="top-right" width={300} title={selected.name} testId="stop-inspector">
+            <label className="editor-transport">
+              <span>到下一站</span>
+              <select
+                className="transport-select"
+                aria-label="选中站点的交通方式"
+                value={selected.transportToNext}
+                onChange={(event) =>
+                  onCommit(
+                    setTransport(
+                      draft,
+                      selected.id,
+                      event.target.value as TransportMode,
+                    ),
+                  )
+                }
+              >
+                {TRANSPORT_MODES.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {TRANSPORT_STYLE[mode].label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="fl-row">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={selected.manualLat === undefined}
+                onClick={() => onCommit(resetStopLocation(draft, selected.id))}
+              >
+                恢复自动位置
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  onCommit(removeStop(draft, selected.id));
+                  setSelectedId(null);
+                }}
+              >
+                删除这一站
+              </button>
+            </div>
+          </FloatingPanel>
+        )}
+
+        {drawerSlot}
+      </div>
     </div>
   );
 }

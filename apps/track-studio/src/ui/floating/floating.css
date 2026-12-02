@@ -1,0 +1,286 @@
+/** 浮层样式（阶段 22）。只读 `--ed-*` 变量，两套主题共用。
+ *
+ * ## 布局约定
+ *
+ * 调用方把一个 `.fl-layer`（`position: fixed; inset: 0; pointer-events: none`）
+ * 铺在地图之上，里面所有浮层设 `pointer-events: auto`。
+ *
+ * 这一层不能吃掉地图的指针事件 —— 否则"点地图放站""拖地图平移"全部失效，
+ * 而这正是工作台的核心交互。抽屉打开时也只遮住自己那一条，地图仍能点。
+ */
+
+.fl-layer {
+  position: fixed;
+  inset: 0;
+  /* 关键：整层真空，只有具体的浮块接收事件 */
+  pointer-events: none;
+  font-family: var(--font-sans, inherit);
+  color: var(--ed-fg);
+}
+
+.fl-layer > * {
+  pointer-events: auto;
+}
+
+/* ── Chip ─────────────────────────────────────────────────────── */
+
+.fl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 7px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  font-family: inherit;
+  color: var(--ed-fg);
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line);
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
+  cursor: pointer;
+  text-align: left;
+  backdrop-filter: blur(8px);
+}
+
+.fl-chip:hover {
+  border-color: var(--ed-accent);
+}
+
+.fl-chip:focus-visible {
+  outline: 2px solid var(--ed-accent);
+  outline-offset: 2px;
+}
+
+.fl-chip:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.fl-chip--accent {
+  color: var(--ed-accent);
+  border-color: var(--ed-accent);
+  background: var(--ed-accent-soft);
+}
+
+.fl-chip--warn {
+  color: var(--ed-danger);
+  border-color: var(--ed-danger);
+}
+
+/* 只读的状态块：不显示手型，也不响应 hover 描边 */
+.fl-chip--plain:not(button) {
+  cursor: default;
+  font-size: 11px;
+  color: var(--ed-muted);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.1);
+}
+
+/* ── Panel ────────────────────────────────────────────────────── */
+
+.fl-panel {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+  backdrop-filter: blur(10px);
+}
+
+.fl-panel--top-left {
+  top: 64px;
+  left: 16px;
+}
+
+.fl-panel--top-right {
+  top: 64px;
+  right: 16px;
+}
+
+.fl-panel--center {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.fl-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fl-panel-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ed-muted);
+}
+
+/* ── Drawer ───────────────────────────────────────────────────── */
+
+.fl-drawer {
+  position: absolute;
+  top: 64px;
+  bottom: 88px;
+  display: flex;
+  flex-direction: column;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line);
+  border-radius: 16px;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.22);
+  overflow: hidden;
+  backdrop-filter: blur(10px);
+}
+
+.fl-drawer--left {
+  left: 16px;
+}
+
+.fl-drawer--right {
+  right: 16px;
+}
+
+.fl-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--ed-line);
+  flex-shrink: 0;
+}
+
+.fl-drawer-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--ed-muted);
+}
+
+.fl-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.fl-icon-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--ed-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.fl-icon-btn:hover {
+  color: var(--ed-fg);
+  border-color: var(--ed-line);
+}
+
+.fl-icon-btn:focus-visible {
+  outline: 2px solid var(--ed-accent);
+  outline-offset: 1px;
+}
+
+/* ── ActionDock ───────────────────────────────────────────────── */
+
+.fl-dock {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line);
+  border-radius: 999px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.2);
+  backdrop-filter: blur(10px);
+}
+
+.fl-dock--bottom-right {
+  right: 16px;
+  bottom: 16px;
+}
+
+.fl-dock--bottom-left {
+  left: 16px;
+  bottom: 16px;
+}
+
+.fl-dock--bottom-center {
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+}
+
+/* dock 内的按钮去掉外边框，溶进胶囊里 */
+.fl-dock .btn {
+  border-color: transparent;
+  background: transparent;
+}
+
+.fl-dock .btn:hover {
+  background: var(--ed-surface-hover);
+}
+
+/* ── ChipTab ──────────────────────────────────────────────────── */
+
+.fl-chiptab {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line);
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+}
+
+.fl-chiptab .fl-chip--tab {
+  padding: 4px 10px;
+  font-size: 11px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  box-shadow: none;
+  background: transparent;
+  color: var(--ed-muted);
+}
+
+.fl-chiptab .fl-chip--tab.is-active {
+  color: var(--ed-accent);
+  border-color: var(--ed-accent);
+  background: var(--ed-accent-soft);
+}
+
+/* ── 小屏 ─────────────────────────────────────────────────────── */
+
+@media (max-width: 640px) {
+  .fl-panel--top-left,
+  .fl-panel--top-right {
+    left: 12px;
+    right: 12px;
+    max-width: none;
+  }
+
+  .fl-drawer {
+    top: auto;
+    left: 12px;
+    right: 12px;
+    bottom: 84px;
+    width: auto !important;
+    /* 手机上是底部抽屉，高度不超过一半屏 */
+    max-height: 52vh;
+  }
+}

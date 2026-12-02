@@ -79,7 +79,21 @@ import { CanvasEditor } from '../editor/CanvasEditor';
 import { ListEditor } from '../editor/ListEditor';
 import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
 import { demoPhotosForExport, journeyFileJson, signJourneyFile } from './exportJourney';
-import { DEMO_TRIPS } from './data/demoJourneys';
+import { DEMO_TRIPS, demoToDraft } from '../core/demoSources';
+import {
+  canBack as navCanBack,
+  createNav,
+  dropLayer,
+  popFrame,
+  pushFrame,
+  setSelectedPhoto,
+  setTextDraft,
+  type NavState,
+} from '../navigation/workspaceNav';
+import { SourcePicker, type SourceGroup } from '../editor/SourcePicker';
+import { PhotoTray, trayPhotos } from '../editor/PhotoTray';
+import { FloatingDrawer } from '../ui/floating/Floating';
+import { setPhotoLocation } from '../core/editorModel';
 import { createGridMap, type GridMapController } from '../map/gridMap';
 import { DonePanel } from './ui/DonePanel';
 import { Hud, type HudHandle } from './ui/Hud';
@@ -563,10 +577,21 @@ declare global {
   }
 }
 
+/** 默认演示案例：进来就有东西可看，不用先点"用演示轨迹开始"（阶段 22）。 */
+const DEFAULT_DEMO_ID = 'jiangnan-watertown';
+
 function DarkApp(): JSX.Element {
-  const [mode, setMode] = useState<Mode>('landing');
+  /**
+   * 阶段 22：**没有 landing 了**。
+   *
+   * 独立入口打开就是地图工作台，默认加载一个演示案例 —— 用户第一眼看到的是
+   * 一张有站点有轨迹的地图，而不是一个"开始"按钮。换来源是左上角的一块浮层。
+   */
+  const [mode, setMode] = useState<Mode>('edit');
   /** 演示线（`Photo[]` 自带坐标，不需要补点）。 */
-  const [demoTrip, setDemoTrip] = useState<(typeof DEMO_TRIPS)[number] | null>(null);
+  const [demoTrip, setDemoTrip] = useState<(typeof DEMO_TRIPS)[number] | null>(
+    () => DEMO_TRIPS.find((trip) => trip.id === DEFAULT_DEMO_ID) ?? DEMO_TRIPS[0] ?? null,
+  );
   /** 从系统相册导入的照片（内存态，关页即丢）。 */
   const [photos, setPhotos] = useState<SystemPhoto[]>([]);
   /**
@@ -589,12 +614,27 @@ function DarkApp(): JSX.Element {
    * 两个编辑器都只是它的受控视图，所以"改一边另一边立刻变"不需要额外的同步代码。
    */
   const [draftHistory, setDraftHistory] = useState<HistoryState<EditableJourney>>(() =>
-    createHistory(createEmptyDraft()),
+    // 进入即有内容：默认演示案例折成草稿（与"换成我自己的照片"走同一条链路）
+    createHistory(demoToDraft(DEFAULT_DEMO_ID) ?? createEmptyDraft()),
   );
   /** 是否已经进入过编辑：决定播放时用草稿还是老的 photos 路径。 */
-  const [draftActive, setDraftActive] = useState(false);
-  /** 编辑页的两个视图（同一份草稿的两种皮肤）。 */
-  const [editorView, setEditorView] = useState<'list' | 'canvas'>('list');
+  const [draftActive, setDraftActive] = useState(true);
+  /**
+   * 编辑区的两个视图 —— 阶段 22 起**地图是底层，文字版只是抽屉**。
+   * 这个 state 只剩"抽屉开没开"的含义，不再是整页切换。
+   */
+  const [editorView, setEditorView] = useState<'list' | 'canvas'>('canvas');
+  /**
+   * 工作台导航栈（阶段 22）：所有浮层都 push 一帧，返回就是 pop。
+   *
+   * 它只描述"界面开到第几层"，草稿与输入文字都在别处（同一份 state）——
+   * 所以"关掉抽屉再打开，文字还在"不需要任何恢复逻辑。
+   */
+  const [nav, setNav] = useState<NavState>(createNav);
+  /** 来源选择器展开状态（它自己也是一层，但不需要进栈：没有"返回它"的语义）。 */
+  const [sourceOpen, setSourceOpen] = useState(false);
+  /** 正在等"点地图定位置"的那张照片。 */
+  const [placingPhotoId, setPlacingPhotoId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -697,7 +737,7 @@ function DarkApp(): JSX.Element {
       if (picked.length === 0) return;
       setDemoTrip(null);
       setPhotos((prev) => [...prev, ...picked]);
-      setMode('setup');
+      setMode('edit');
     } catch {
       setError('读取照片失败。请重试，或换一个浏览器。');
     } finally {
@@ -731,16 +771,22 @@ function DarkApp(): JSX.Element {
 
   /* ── 页面流转 ─────────────────────────────────────────────── */
   const handleSelectDemo = useCallback((id: string) => {
-    const trip = DEMO_TRIPS.find((item) => item.id === id);
-    if (!trip) return;
-    // 演示数据的每张照片都自带坐标，补点页对它没有意义，直接进播放
+    const next = demoToDraft(id);
+    if (!next) return;
+    const trip = DEMO_TRIPS.find((item) => item.id === id) ?? null;
     setDemoTrip(trip);
     setPhotos([]);
     // 演示线自带坐标、不吃 `transports`（段是按演示照片顺序画的），
     // 但清空一下更安全：上一轮的键会当成"某张照片的模式"留在内存里。
     setTransports({});
     setError(null);
-    setMode('play');
+    // 阶段 22：演示只是**一种数据源** —— 折成草稿进画布，用户点播放才播放。
+    setDraftHistory(createHistory(next));
+    setDraftActive(true);
+    // 换来源等于回到工作台根层（原来的抽屉/面板都不再属于新数据）
+    setNav(createNav());
+    setPlacingPhotoId(null);
+    setMode('edit');
   }, []);
 
   const handleApplyLocation = useCallback((photoId: string, lat: number, lng: number) => {
@@ -1000,40 +1046,177 @@ function DarkApp(): JSX.Element {
   }
 
   if (mode === 'edit') {
-    const skipped = unplacedPhotoIds(draftHistory.present).length;
+    const draft = draftHistory.present;
+    const skipped = unplacedPhotoIds(draft).length;
+    const scopeChoice = draft.viewScopeOverride ?? 'auto';
+    const pendingPhotos = trayPhotos(draft).filter((photo) => !photo.placed).length;
+
+    /** 打开一层浮层（抽屉 / 面板）。同层重复点不会叠两个。 */
+    const openLayer = (next: Parameters<typeof pushFrame>[1]): void => {
+      setEditorView(next === 'list' ? 'list' : 'canvas');
+      setNav((state) => pushFrame(state, next));
+    };
+    /**
+     * 关掉指定层（不是"关掉栈顶"）。
+     *
+     * 两个抽屉可以同时开着（左托盘 / 右文字），用户点哪个的 × 就关哪个 ——
+     * 只按栈顶关会让"关右边那个"变成"关掉左边那个"。
+     */
+    const closeLayer = (target: 'list' | 'photo-tray'): void => {
+      setNav((state) => dropLayer(state, target));
+    };
+    const closeList = (): void => closeLayer('list');
+    const closeTray = (): void => closeLayer('photo-tray');
+
+    /** 同时开两层抽屉时收窄，否则窄屏上两张会互相盖住（实测 746px 下压掉一半）。 */
+    const twoDrawers =
+      nav.stack.filter((frame) => frame.layer === 'list' || frame.layer === 'photo-tray').length > 1;
+    const drawerWidth = twoDrawers ? 292 : 380;
+
+    const closeTop = (): void => {
+      setNav((state) => popFrame(state).nav);
+      setEditorView('canvas');
+    };
+
+    /**
+     * 左上角返回。
+     *
+     * 栈里有东西就先 pop（回到上一级，草稿与输入都还在）；栈空才是"离开这一轮" ——
+     * 独立版没有上层，所以这里退回演示案例，而不是把用户扔到一个空白页。
+     */
+    const handleBack = (): void => {
+      if (navCanBack(nav)) {
+        closeTop();
+        return;
+      }
+      setPlacingPhotoId(null);
+      handleSelectDemo(DEFAULT_DEMO_ID);
+    };
+
     const goPlay = (): void => setMode('play');
-    const goBack = (): void => setMode('setup');
-    const scopeChoice = draftHistory.present.viewScopeOverride ?? 'auto';
-    if (editorView === 'canvas') {
-      return (
+
+    const sourceGroups: SourceGroup[] = [
+      {
+        title: '演示案例',
+        items: demos.map((trip) => ({
+          id: `demo:${trip.id}`,
+          label: trip.title,
+          hint: `${trip.subtitle} · ${trip.photoCount} 张`,
+        })),
+      },
+      {
+        title: '新建行程',
+        items: [{ id: 'new:local', label: '从本机照片新建' }],
+      },
+    ];
+
+    const handlePickSource = (id: string): void => {
+      if (id.startsWith('demo:')) {
+        handleSelectDemo(id.slice('demo:'.length));
+        return;
+      }
+      if (id === 'new:local') handlePickFiles();
+    };
+
+    /** 点地图给某张照片定位置（补坐标内联化，不再跳页面）。 */
+    const handlePlacePhoto = (lat: number, lng: number): void => {
+      if (!placingPhotoId) return;
+      applyDraft(setPhotoLocation(draft, placingPhotoId, lat, lng));
+      setNav((state) => setSelectedPhoto(state, placingPhotoId));
+      setPlacingPhotoId(null);
+    };
+
+    return (
+      <>
         <CanvasEditor
-          draft={draftHistory.present}
+          draft={draft}
           onPreview={previewDraft}
           onCommit={applyDraft}
           onUndo={handleUndo}
           onRedo={handleRedo}
           canUndo={canUndo(draftHistory)}
           canRedo={canRedo(draftHistory)}
-          onOpenList={() => setEditorView('list')}
+          onOpenList={() => openLayer('list')}
           onPlay={goPlay}
-          onBack={goBack}
+          onBack={handleBack}
+          backLabel={navCanBack(nav) ? '← 返回' : '← 重来'}
           skippedCount={skipped}
           scopeChoice={scopeChoice}
           onScopeChoiceChange={handleScopeChoice}
+          onOpenPhotoTray={() => openLayer('photo-tray')}
+          pendingPhotoCount={pendingPhotos}
+          highlightedPhotoId={nav.selectedPhotoId}
+          placingPhotoId={placingPhotoId}
+          onPlacePhoto={handlePlacePhoto}
+          onCancelPlacing={() => setPlacingPhotoId(null)}
+          onAddPhotos={handlePickFiles}
+          sourceSlot={
+            <SourcePicker
+              currentLabel={demoTrip ? demoTrip.title : '我自己的照片'}
+              groups={sourceGroups}
+              open={sourceOpen}
+              onOpenChange={setSourceOpen}
+              onPick={handlePickSource}
+              query={nav.textDrafts['source-query'] ?? ''}
+              onQueryChange={(next) =>
+                setNav((state) => setTextDraft(state, 'source-query', next))
+              }
+            />
+          }
+          drawerSlot={
+            <>
+              {nav.stack.some((frame) => frame.layer === 'list') && (
+                <FloatingDrawer
+                  side="right"
+                  title="文字版"
+                  onClose={closeList}
+                  width={drawerWidth}
+                  testId="list-drawer"
+                >
+                  <ListEditor
+                    variant="drawer"
+                    draft={draft}
+                    onChange={applyDraft}
+                    onPlay={goPlay}
+                    onBack={closeTop}
+                    skippedCount={skipped}
+                    scopeChoice={scopeChoice}
+                    onScopeChoiceChange={handleScopeChoice}
+                  />
+                </FloatingDrawer>
+              )}
+              {nav.stack.some((frame) => frame.layer === 'photo-tray') && (
+                <FloatingDrawer
+                  side="left"
+                  title="照片"
+                  onClose={closeTray}
+                  width={twoDrawers ? 292 : 320}
+                  testId="photo-tray-drawer"
+                >
+                  <PhotoTray
+                    draft={draft}
+                    selectedPhotoId={nav.selectedPhotoId}
+                    placingPhotoId={placingPhotoId}
+                    onSelect={(photoId) =>
+                      setNav((state) => setSelectedPhoto(state, photoId))
+                    }
+                    onLocate={(photoId) => setPlacingPhotoId(photoId)}
+                    onAddPhotos={handlePickFiles}
+                  />
+                </FloatingDrawer>
+              )}
+            </>
+          }
         />
-      );
-    }
-    return (
-      <ListEditor
-        draft={draftHistory.present}
-        onChange={applyDraft}
-        onOpenCanvas={() => setEditorView('canvas')}
-        onPlay={goPlay}
-        onBack={goBack}
-        skippedCount={skipped}
-        scopeChoice={scopeChoice}
-        onScopeChoiceChange={handleScopeChoice}
-      />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          onChange={handleFileInput}
+          style={{ display: 'none' }}
+        />
+      </>
     );
   }
 
