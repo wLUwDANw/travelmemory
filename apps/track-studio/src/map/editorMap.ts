@@ -1,56 +1,46 @@
-/** 编辑/播放用哪张地图 —— **唯一决策点**（阶段 22）。
+/** 编辑/播放用哪张地图 —— **唯一决策点**（阶段 22 / 22.1）。
  *
- * ## 决策：编辑态一律自绘格网，播放态按入口分
- *
- * 任务书原本希望"编辑、补坐标、播放预览都走同一套地图策略"，最好嵌入时也用高德。
- * 落地时权衡后选择的规则是：
+ * ## 决策表（阶段 22.1 定稿）
  *
  * | 场景 | 独立入口 | 嵌入入口 |
  * | --- | --- | --- |
- * | 编辑 / 补坐标 | 自绘格网（WGS84，零网络） | **自绘格网**（WGS84） |
- * | 播放 | 自绘格网 | 高德（GCJ-02） |
+ * | 编辑 / 补坐标 | 自绘格网（WGS84，零网络） | **在线瓦片底图（GCJ-02）** |
+ * | 播放 | 自绘格网 | 在线瓦片底图 |
+ * | 失败 / 无 Key | — | 降级为格网 + 一行可读提示 |
  *
- * 编辑态不放高德，原因是**坐标系**，不是懒：
+ * 阶段 22 曾经把嵌入编辑态也钉在格网上，理由是"坐标往返会漂"。那个担心是真的，
+ * 但**解法不是不用瓦片**，而是把换算关进适配层（`src/online/tilesMap.ts`）：
+ * 对外只有 WGS84，瓦片侧只在 `toScreen/fromScreen` 两个点上各转一次，不累积。
+ * 用户的判断更直接：主应用里用高德看地图，点「轨迹演示」进去却换了一张自绘格网，
+ * 那不是"降级"，那是"走错应用了"。
  *
- * 1. 草稿里的坐标是 WGS84，高德是 GCJ-02。编辑态如果用高德，所有标记的屏幕位置
- *    都要先做一次 `wgs84ToGcj02`，回写时再反算一次 —— 每次拖动都会引入一次
- *    往返换算误差，用户看到的是"钉子跟手但落点偏移几百米"。
- * 2. 拖动要的是"屏幕像素 ↔ 经纬度"的稳定映射。格网的 `analyticProjection` 是纯函数，
- *    同一份草稿每次算出的像素位置**逐字相同**；高德要等瓦片与投影就绪，缩放级别
- *    取整还会跳一下。
- * 3. 省界是 GCJ-02 数据，格网用它时已经做过一次换算（`frame: 'wgs84'`），
- *    编辑平面上"省界 + 站点 + 连线"三者共用同一套投影，视觉上不会错位。
+ * ## 这个文件为什么不 import 瓦片实现
  *
- * 播放态可以用高德，是因为那里只需"看"，不需要"回写"。而独立入口永远零网络，
- * 所以它两态都用格网。
+ * `src/map/` 在独立版的零网络守卫扫描范围内（见 `theme-dark/entry.test.ts`）——
+ * 这里出现任何联网实现都会让"独立版全程离线"这条承诺失守。所以：
  *
- * ## 为什么还留这个文件
+ * - 本文件只做**策略判断**（`editorMapPolicy`）与**零网络实现**（`createEditorMap`）；
+ * - 要联网的那条路由入口 App 通过 `mapFactory` 注入（`src/online/tilesMap.ts`）。
  *
- * 调用方不该自己判断"我该用哪张图"。以前 `CanvasEditor` 硬写 `createGridMap`、
- * `LocationEditor` 硬写 `createBaseMap`，两处各写各的，于是同一份坐标在两个页面
- * 上位置不一样。现在只有这里能回答这个问题。
+ * 这样"选哪张图"仍然是一个函数说了算，而"联网代码"只在嵌入入口的产物里。
  */
 
 import { createGridMap, type GridMapController } from './gridMap';
+import type { EditorMapController, MapFactory, MapKindId } from './types';
 
-/** 编辑态能用的地图种类。目前只有格网（见文件头）。 */
-export type EditorMapKind = 'grid';
-/**
- * 播放态：独立入口格网，嵌入入口用在线瓦片底图（高德）。
- *
- * 枚举值不写厂商名 —— `theme-dark` 的零网络守卫会扫 `src/map/`，
- * 任何厂商字样都会被判成"把 SDK 引进了独立版"。
- */
-export type PlaybackMapKind = 'grid' | 'tiles';
+/** 编辑态能用的地图种类。 */
+export type EditorMapKind = MapKindId;
+/** 播放态与编辑态同源：同一入口不该出现"编辑是 A、播放是 B"的错位。 */
+export type PlaybackMapKind = MapKindId;
 
 export interface EditorMapPolicy {
   editor: EditorMapKind;
   playback: PlaybackMapKind;
   /**
-   * 该入口允许哪些网络请求（写进文档与测试，不要靠注释维持一致）。
+   * 该入口允许哪些网络请求。
    *
-   * 用 `'map-tiles'` 而不是写死厂商名：`theme-dark` 的零网络守卫会扫
-   * `src/map/` 目录并拒绝任何厂商字样，这个枚举值恰好会被它命中。
+   * 用 `'map-tiles'` 而不是写死厂商名：零网络守卫会扫 `src/map/`，
+   * 任何厂商字样都会被判成"把 SDK 引进了独立版"。
    */
   network: 'none' | 'map-tiles';
   /** 一句话说明，给日志与文档用。 */
@@ -60,10 +50,10 @@ export interface EditorMapPolicy {
 export function editorMapPolicy(embedded: boolean): EditorMapPolicy {
   return embedded
     ? {
-        editor: 'grid',
+        editor: 'tiles',
         playback: 'tiles',
         network: 'map-tiles',
-        reason: '嵌入入口：编辑用自绘格网（WGS84 零偏移），播放用高德底图',
+        reason: '嵌入入口：编辑、补坐标、播放都用同一条在线底图，与主应用一致',
       }
     : {
         editor: 'grid',
@@ -86,11 +76,11 @@ export interface CreateEditorMapOptions {
 }
 
 /**
- * 建编辑地图。
+ * 建**零网络**编辑地图（自绘格网）。
  *
- * 只暴露格网这一条路，并且**固定 `coordinateSystem: 'wgs84'`** ——
- * 编辑平面永远是 WGS84，调用方没有机会传错。想加高德编辑态，
- * 必须先解决文件头第 1 条的坐标往返问题，再改这里。
+ * 固定 `coordinateSystem: 'wgs84'`：编辑平面的坐标就是草稿的坐标，
+ * 不需要任何基准换算 —— 这是"拖动跟手、落点不漂"的前提。
+ * 需要瓦片底图的入口请用 `MapFactory` 注入（见文件头）。
  */
 export function createEditorMap(
   host: HTMLElement,
@@ -107,4 +97,20 @@ export function createEditorMap(
     ...(options.onOutlineChange ? { onOutlineChange: options.onOutlineChange } : {}),
     ...(options.onViewChange ? { onViewChange: options.onViewChange } : {}),
   });
+}
+
+/** 默认工厂（独立入口）：就是上面那个格网。 */
+export const gridMapFactory: MapFactory = (host, options) =>
+  createEditorMap(host, {
+    center: options.center,
+    zoom: options.zoom,
+    interactive: options.interactive,
+    palette: options.palette,
+    ...(options.outline !== undefined ? { outline: options.outline } : {}),
+    ...(options.onViewChange ? { onViewChange: options.onViewChange } : {}),
+  });
+
+/** 便于调用方断言"我拿到的是不是格网"。 */
+export function isGridController(controller: EditorMapController): boolean {
+  return controller.kind === 'grid';
 }

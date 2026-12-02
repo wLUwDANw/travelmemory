@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { initMap } from './controller';
 
@@ -9,6 +9,17 @@ import { initMap } from './controller';
  * 必须保证：控制器能返回、投影是有限数、destroy 不抛。
  */
 describe('initMap（无高德 Key）', () => {
+  // 本机的 `.env.local` 里**有** Key（自己是开发者，也用它验证过在线底图）。
+  // 这条用例测的是"没配 Key 的真实用户路径"，所以必须显式把 Key 抹掉 ——
+  // 否则它会去真的加载 SDK，在 jsdom 里卡到超时。
+  beforeEach(() => {
+    vi.stubEnv('VITE_AMAP_JS_KEY', '');
+    vi.stubEnv('VITE_AMAP_SECURITY_CODE', '');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('返回 fallback 控制器，calibrate 给出有限投影，destroy 不抛', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

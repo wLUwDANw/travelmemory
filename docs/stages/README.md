@@ -52,6 +52,7 @@ NOT RUN / 未实测（真高德底图、真机 MediaRecorder、真实 EXIF 点�
 | [stage20-embed-unification.md](./stage20-embed-unification.md) | 阶段 20：嵌入版与独立版收口（同一套编辑器 / 返回规范 / 站点照片钉） | 未验证 | 1095 / 651 全绿；CDP 两套截图见 evidence；真实照片全链路与触摸拖动仍待人工 |
 | [stage21-dual-scale-view.md](./stage21-dual-scale-view.md) | 阶段 21：双尺度视图 / 气泡合并 | 未验证 | 双尺度视图 / 气泡合并；本机 1125 / 651 全绿；真机触摸与真实主应用照片链路待人工 |
 | [stage22-map-workspace-ui-unification.md](./stage22-map-workspace-ui-unification.md) | 阶段 22：地图工作台与浮层 UI 统一 | 未验证 | 1151 / 651 全绿；架构选 B（非 A），协议仍 3；真机触摸与真实照片链路待人工 |
+| [stage22-followup-map-photo-interaction.md](./stage22-followup-map-photo-interaction.md) | 阶段 22.1：地图交互 / 照片钉子 / 双入口统一（补正） | 未验证 | 1194 / 601 全绿；嵌入改高德、协议 4、左键不建站；真机触摸与真实后端照片链路待人工 |
 
 ## 每份文档固定包含
 

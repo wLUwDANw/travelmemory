@@ -116,11 +116,18 @@ afterEach(() => {
 });
 
 describe('CanvasEditor', () => {
-  it('每个有坐标的站点都有一个标记，名字与序号都在', async () => {
+  it('每个有坐标的站点都有一个标记；地名只进 aria，不铺在地图上', async () => {
     await render();
     const markers = container.querySelectorAll('.stop-marker');
     expect(markers).toHaveLength(2);
-    expect(container.textContent).toContain('西湖');
+
+    const westLake = container.querySelector<HTMLElement>('[aria-label="站点 西湖"]');
+    expect(westLake).not.toBeNull();
+    // 用户的要求："默认只显示图片，不显示名字" —— 地名不许出现在可见文本里
+    expect(container.textContent).not.toContain('西湖');
+    // 但 hover 与读屏仍然拿得到
+    expect(westLake!.getAttribute('title')).toContain('西湖');
+    // 序号仍然可见（"第几站"是唯一的顺序线索）
     expect(container.textContent).toContain('1');
   });
 

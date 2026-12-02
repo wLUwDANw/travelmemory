@@ -1,0 +1,66 @@
+{
+  "standalone": {
+    "defaultStops": 0,
+    "toolbar": 0,
+    "crosshair": 0,
+    "mapKind": "grid",
+    "hasSourcePicker": true,
+    "hasBack": true
+  },
+  "afterImport": {
+    "trayOpen": true,
+    "toast": "已导入 1 张照片，已在照片托盘中显示",
+    "tiles": 1,
+    "pendingLabels": [
+      "待定位"
+    ],
+    "fresh": 1
+  },
+  "afterDemo": {
+    "markers": 6,
+    "inside": 6,
+    "reason": "跨度 168.9 km，按宏观视图合并相近站点"
+  },
+  "contextMenu": {
+    "open": true,
+    "items": [
+      "add-stop",
+      "add-photo-stop",
+      "locate-photo",
+      "cancel"
+    ]
+  },
+  "leftClick": {
+    "before": 6,
+    "after": 6
+  },
+  "pins": {
+    "pins": 2,
+    "hasImage": true,
+    "hasTip": true,
+    "visibleName": "1",
+    "title": "西湖 · 1 张照片 · 30.2500, 120.1500"
+  },
+  "drag": {
+    "ok": true,
+    "changed": true,
+    "beforeLat": null,
+    "afterLat": 30.07707964007739,
+    "undo": true
+  },
+  "embedded": {
+    "mapKind": "tiles",
+    "amapNodes": 3,
+    "toolbar": 0,
+    "crosshair": 0,
+    "providerNotice": null,
+    "back": "← 退出"
+  },
+  "parity": {
+    "buttons": true,
+    "contextMenu": true,
+    "leftClickBehavior": true,
+    "photoPinNoName": true,
+    "drag": true
+  }
+}

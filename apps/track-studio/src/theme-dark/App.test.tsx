@@ -38,24 +38,31 @@ afterEach(() => {
 });
 
 describe('dark App smoke', () => {
-  it('进来就是地图工作台（默认演示案例），点播放才播放', async () => {
+  it('进来是空白地图（不默认演示），选了演示才有站点、点播放才播放', async () => {
     await act(async () => {
       root.render(<App />);
     });
 
-    // 阶段 22：没有封面页了。首屏就是画布 + 浮层
+    // 阶段 22.1：没有封面页，**也没有默认演示** —— 首屏是一张空地图
     expect(container.querySelector('.theme-dark')).not.toBeNull();
     expect(container.querySelector('.canvas-editor')).not.toBeNull();
     expect(container.textContent).not.toContain('用演示轨迹开始');
+    expect(container.querySelectorAll('.stop-marker')).toHaveLength(0);
 
-    // 默认演示案例已经折成草稿：地图上有钉子
-    expect(container.querySelectorAll('.stop-marker').length).toBeGreaterThan(0);
-    // 左上角有返回/重来，右上或底部有播放
+    // 左上角有返回块，来源选择器在浮层里
     expect(container.querySelector('[data-testid="workspace-back"]')).not.toBeNull();
-    expect(container.querySelector('[data-action="play"]')).not.toBeNull();
-
-    // 换来源在浮层里，不再是一整个首页
     expect(container.querySelector('[data-testid="source-picker-trigger"]')).not.toBeNull();
+
+    // 从来源浮层选一个演示案例
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="source-picker-trigger"]')?.click();
+    });
+    const demo = container.querySelector<HTMLElement>('[data-source-id="demo:jiangnan-watertown"]');
+    expect(demo).not.toBeNull();
+    await act(async () => {
+      demo?.click();
+    });
+    expect(container.querySelectorAll('.stop-marker').length).toBeGreaterThan(0);
 
     await act(async () => {
       container.querySelector<HTMLElement>('[data-action="play"]')?.click();
@@ -106,6 +113,14 @@ describe('dark App smoke', () => {
   it('打开两层浮层：返回一次只退一层（不跳到底）', async () => {
     await act(async () => {
       root.render(<App />);
+    });
+
+    // 先载入一份有站点的草稿（空白地图上"返回后站点还在"没有可断言的）
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="source-picker-trigger"]')?.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-source-id="demo:jiangnan-watertown"]')?.click();
     });
 
     // 第一层：照片托盘

@@ -9,13 +9,17 @@ import {
   isHostToChildMessage,
   moduleById,
   parseBridgePhotos,
+  parseBridgeTrips,
   toBridgeArrayBuffer,
 } from './index';
 import {
   CHILD_TO_HOST_FIXTURES,
+  DEMO_PHOTO_FIXTURE,
   HOST_TO_CHILD_FIXTURES,
   HOST_TO_CHILD_STALE_INIT,
+  PHOTO_FIXTURE,
   REQUEST_CLOSE_FIXTURE,
+  TRIP_SUMMARY_FIXTURE,
 } from './fixtures';
 
 const FALLBACK = 'data:image/png;base64,AA==';
@@ -30,19 +34,19 @@ describe('消息信封', () => {
     }
   });
 
-  it('协议版本钉在 3，清单里的 protocol 与它逐条一致', () => {
+  it('协议版本钉在 4，清单里的 protocol 与它逐条一致', () => {
     // 写死数字而不是用常量互相印证：两边都用常量时"一起改错"也是绿的。
-    expect(PROTOCOL_VERSION).toBe(3);
+    expect(PROTOCOL_VERSION).toBe(4);
     for (const manifest of MODULE_MANIFESTS) {
-      expect(manifest.protocol).toBe(3);
+      expect(manifest.protocol).toBe(4);
     }
   });
 
   it('init 必须带整数 protocol（缺了或传字符串都拒绝）', () => {
     expect(isHostToChildMessage({ type: 'init', payload: {} })).toBe(false);
-    expect(isHostToChildMessage({ type: 'init', protocol: '3', payload: {} })).toBe(false);
-    expect(isHostToChildMessage({ type: 'init', protocol: 3.5, payload: {} })).toBe(false);
-    expect(isHostToChildMessage({ type: 'init', protocol: 3, payload: {} })).toBe(true);
+    expect(isHostToChildMessage({ type: 'init', protocol: '4', payload: {} })).toBe(false);
+    expect(isHostToChildMessage({ type: 'init', protocol: 4.5, payload: {} })).toBe(false);
+    expect(isHostToChildMessage({ type: 'init', protocol: 4, payload: {} })).toBe(true);
   });
 
   it('request-close 是合法子 → 父消息，且不带载荷', () => {
@@ -50,6 +54,34 @@ describe('消息信封', () => {
     expect(isChildToHostMessage(REQUEST_CLOSE_FIXTURE)).toBe(true);
     // 未知类型仍然拒绝：守卫是白名单，不是"有 type 就放行"
     expect(isChildToHostMessage({ type: 'close' })).toBe(false);
+  });
+
+  it('request-trip 必须带非空 tripId；photo-location 必须带有限坐标', () => {
+    expect(isChildToHostMessage({ type: 'request-trip', tripId: 't1' })).toBe(true);
+    expect(isChildToHostMessage({ type: 'request-trip' })).toBe(false);
+    expect(isChildToHostMessage({ type: 'request-trip', tripId: '' })).toBe(false);
+
+    expect(
+      isChildToHostMessage({ type: 'photo-location', photoId: 'p1', lat: 30, lng: 120, source: 'user' }),
+    ).toBe(true);
+    // NaN 会一路带进地图投影，必须在信封层就拒掉
+    expect(
+      isChildToHostMessage({
+        type: 'photo-location',
+        photoId: 'p1',
+        lat: Number.NaN,
+        lng: 120,
+        source: 'user',
+      }),
+    ).toBe(false);
+    expect(
+      isChildToHostMessage({ type: 'photo-location', photoId: 'p1', lat: 30, lng: 120, source: 'x' }),
+    ).toBe(false);
+  });
+
+  it('trip-photos 必须回带 tripId（先发后到不能张冠李戴）', () => {
+    expect(isHostToChildMessage({ type: 'trip-photos', tripId: 't1', photos: [] })).toBe(true);
+    expect(isHostToChildMessage({ type: 'trip-photos', photos: [] })).toBe(false);
   });
 
   it('旧版本样本结构合法 —— 版本语义由子应用判定，不归信封守卫', () => {
@@ -71,6 +103,17 @@ describe('消息信封', () => {
 });
 
 describe('照片解析', () => {
+  it('演示标记必须透传（否则演示图会混进用户照片库）', () => {
+    const [demo] = parseBridgePhotos([DEMO_PHOTO_FIXTURE], FALLBACK);
+    expect(demo.sourceKind).toBe('demo');
+    expect(demo.hiddenInLibrary).toBe(true);
+
+    // 老宿主不传这两个字段 → 按用户照片处理（v3 时代没有演示照片这回事）
+    const [plain] = parseBridgePhotos([PHOTO_FIXTURE], FALLBACK);
+    expect(plain.sourceKind).toBeUndefined();
+    expect(plain.hiddenInLibrary).toBeUndefined();
+  });
+
   it('合法照片原样保留（含可选字段）', () => {
     const [photo] = parseBridgePhotos(
       [
@@ -127,6 +170,23 @@ describe('照片解析', () => {
   it('顶层不是数组时返回空数组，不抛错', () => {
     expect(parseBridgePhotos(undefined, FALLBACK)).toEqual([]);
     expect(parseBridgePhotos({}, FALLBACK)).toEqual([]);
+  });
+});
+
+describe('行程摘要解析', () => {
+  it('合法摘要原样保留，缺字段给安全默认值', () => {
+    const [trip] = parseBridgeTrips([TRIP_SUMMARY_FIXTURE]);
+    expect(trip).toEqual(TRIP_SUMMARY_FIXTURE);
+
+    const [sparse] = parseBridgeTrips([{ id: 't2' }]);
+    expect(sparse.title).toBe('未命名行程');
+    expect(sparse.photoCount).toBe(0);
+    expect(sparse.mappedPhotoCount).toBe(0);
+  });
+
+  it('没有 id 的条目直接丢弃（列表项点不开，留着只会变成死按钮）', () => {
+    expect(parseBridgeTrips([{ title: '没有 id' }, null, 3])).toEqual([]);
+    expect(parseBridgeTrips('nope')).toEqual([]);
   });
 });
 

@@ -34,7 +34,11 @@
  */
 
 import { PROTOCOL_VERSION } from '@travelmemory/module-contract';
-import type { ChildToHostMessage, BridgeInitPayload } from '@travelmemory/module-contract';
+import type {
+  BridgePhoto,
+  ChildToHostMessage,
+  BridgeInitPayload,
+} from '@travelmemory/module-contract';
 
 /** 桥要回调给 UI 的四件事。除 `onReady` 外都可选：不关心就传 undefined。 */
 export interface StudioBridgeHandlers {
@@ -46,6 +50,26 @@ export interface StudioBridgeHandlers {
   onDownload?: (blob: Blob, filename: string) => void;
   /** 小应用请求关闭自己（`{ type: 'request-close' }`）。宿主关掉嵌入层即可。 */
   onRequestClose?: () => void;
+  /**
+   * 小应用要某一趟行程的照片（`{ type: 'request-trip' }`，协议 4）。
+   *
+   * **返回值是照片数组**（可异步）：桥负责把它包成 `trip-photos` 发回去，并处理
+   * `ArrayBuffer` 的 transfer。与 `onReady` 同一套约定 —— 让调用方只关心
+   * "取哪几张"，不关心信封与移交。
+   */
+  onRequestTrip?: (tripId: string) => BridgePhoto[] | Promise<BridgePhoto[]>;
+  /**
+   * 小应用回传了照片坐标（`{ type: 'photo-location' }`，协议 4）。
+   *
+   * 宿主据此更新自己的照片库并落库。**抛错会被桥转成 `onError`** —— 静默失败的
+   * 后果是用户以为坐标存下了，其实下一次打开又回到老位置。
+   */
+  onPhotoLocation?: (update: {
+    photoId: string;
+    lat: number;
+    lng: number;
+    source: 'user' | 'exif';
+  }) => void | Promise<void>;
   /** 小应用报告错误，或桥自己出问题（`{ type: 'error' }` / 序列化失败）。 */
   onError?: (message: string) => void;
 }
@@ -63,6 +87,8 @@ export interface StudioBridge {
   dispose: () => void;
   /** 主动发一次 `init`（正常流程由 `ready` 触发；调试或重试时才需要手动调）。 */
   sendInit: (payload: BridgeInitPayload) => void;
+  /** 主动推一批行程照片（正常流程由 `request-trip` 触发）。 */
+  sendTripPhotos: (tripId: string, photos: BridgePhoto[]) => void;
 }
 
 /** 从错误的初值里取一句能看的文案。 */
@@ -78,9 +104,19 @@ function describeError(err: unknown): string {
  * 移交一个空 buffer 会把小应用那张照片变成 0 字节，而它那边只会静默丢弃。
  */
 export function collectTransferables(payload: BridgeInitPayload): Transferable[] {
+  return collectPhotoTransferables(payload.photos ?? []);
+}
+
+/**
+ * 一组照片里需要 transfer 的字节（按对象身份去重，空 buffer 跳过）。
+ *
+ * 抽出来是因为 `trip-photos` 也要用同一套规则 —— 两份实现迟早会分叉出
+ * "init 能发、trip-photos 发不出"这种只在某个入口复现的 bug。
+ */
+export function collectPhotoTransferables(photos: readonly BridgePhoto[]): Transferable[] {
   const seen = new Set<ArrayBuffer>();
   const out: Transferable[] = [];
-  for (const photo of payload.photos ?? []) {
+  for (const photo of photos) {
     const bytes = photo.bytes;
     if (!(bytes instanceof ArrayBuffer)) continue;
     if (bytes.byteLength === 0) continue;
@@ -138,6 +174,11 @@ export function createStudioBridge(options: StudioBridgeOptions): StudioBridge {
     );
   };
 
+  const sendTripPhotos = (tripId: string, photos: BridgePhoto[]): void => {
+    if (disposed) return;
+    post({ type: 'trip-photos', tripId, photos }, collectPhotoTransferables(photos));
+  };
+
   const handleReady = async (): Promise<void> => {
     let payload: BridgeInitPayload;
     try {
@@ -173,6 +214,51 @@ export function createStudioBridge(options: StudioBridgeOptions): StudioBridge {
         // 但它们由不同的 state 打开，宿主自己知道该清哪个）。
         handlers.onRequestClose?.();
         return;
+      case 'request-trip': {
+        const tripId = (message as { tripId?: unknown }).tripId;
+        if (typeof tripId !== 'string' || tripId.length === 0) return;
+        void (async () => {
+          try {
+            const photos = (await handlers.onRequestTrip?.(tripId)) ?? [];
+            // await 期间对话框可能已经关了：此时再发只会打在已卸载的 iframe 上
+            if (disposed) return;
+            sendTripPhotos(tripId, photos);
+          } catch (err) {
+            handlers.onError?.(`读取行程照片失败：${describeError(err)}`);
+          }
+        })();
+        return;
+      }
+      case 'photo-location': {
+        const update = message as {
+          photoId?: unknown;
+          lat?: unknown;
+          lng?: unknown;
+          source?: unknown;
+        };
+        if (
+          typeof update.photoId !== 'string' ||
+          typeof update.lat !== 'number' ||
+          typeof update.lng !== 'number' ||
+          (update.source !== 'user' && update.source !== 'exif')
+        ) {
+          handlers.onError?.('小应用回传了格式不对的照片坐标');
+          return;
+        }
+        void (async () => {
+          try {
+            await handlers.onPhotoLocation?.({
+              photoId: update.photoId as string,
+              lat: update.lat as number,
+              lng: update.lng as number,
+              source: update.source as 'user' | 'exif',
+            });
+          } catch (err) {
+            handlers.onError?.(`保存照片坐标失败：${describeError(err)}`);
+          }
+        })();
+        return;
+      }
       case 'import-to-main': {
         const journey = (message as { journey?: unknown }).journey;
         // 只转发不校验：形状校验在 `journey-import` 里做，桥不该知道 journey 长什么样
@@ -218,5 +304,6 @@ export function createStudioBridge(options: StudioBridgeOptions): StudioBridge {
       window.removeEventListener('message', onMessage);
     },
     sendInit,
+    sendTripPhotos,
   };
 }

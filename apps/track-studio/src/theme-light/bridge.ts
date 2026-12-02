@@ -32,10 +32,17 @@ import {
 // 否则"允许被谁嵌入"和"只给谁发消息"会打架。
 export { PARENT_ORIGIN };
 
-/** 消息类型（§9.2）。父 → 子只有两种。 */
+/** 父 → 子的三种消息（阶段 22.1 起多了 `trip-photos`）。 */
 export interface BridgeHandlers {
   onInit: (payload: BridgeInitPayload) => void;
   onPhotosUpdate: (photos: SystemPhoto[]) => void;
+  /**
+   * 宿主送来了某一趟行程的照片（回应 `requestTrip`）。
+   *
+   * `tripId` 一定要回带给调用方：用户可以连点两个行程，先发的请求可能后到 ——
+   * 不回带就会出现"A 的照片挂在 B 的标题下面"。
+   */
+  onTripPhotos?: (tripId: string, photos: SystemPhoto[]) => void;
 }
 
 /** 是否被主应用嵌入（`?embedded=1`）。 */
@@ -155,6 +162,7 @@ export function initBridge(handlers: BridgeHandlers): () => void {
       payload?: unknown;
       photos?: unknown;
       protocol?: unknown;
+      tripId?: unknown;
     };
     if (message.type === 'init') {
       // 阶段 17 补做：**先比版本，再解析载荷**。版本不对就一个字节都不注入 ——
@@ -175,6 +183,11 @@ export function initBridge(handlers: BridgeHandlers): () => void {
     }
     if (message.type === 'photos-update') {
       handlers.onPhotosUpdate(parseBridgePhotos(message.photos));
+      return;
+    }
+    if (message.type === 'trip-photos') {
+      if (typeof message.tripId !== 'string' || message.tripId.length === 0) return;
+      handlers.onTripPhotos?.(message.tripId, parseBridgePhotos(message.photos));
     }
   };
 
@@ -229,4 +242,33 @@ export function requestClose(): boolean {
   if (typeof window === 'undefined' || !isEmbedded()) return false;
   sendToParent({ type: 'request-close' });
   return true;
+}
+
+/**
+ * 向宿主要某一趟行程的照片（阶段 22.1 / 协议 4）。
+ *
+ * `init` 只带摘要（标题 + 张数 + 日期范围），点开哪一趟才取哪一趟的照片 ——
+ * 否则 10 趟行程的握手要过几百条缩略图，而用户可能一眼都不看。
+ * 宿主回一条 `trip-photos`，由 `onTripPhotos` 接。
+ */
+export function requestTrip(tripId: string): void {
+  if (tripId.length === 0) return;
+  sendToParent({ type: 'request-trip', tripId });
+}
+
+/**
+ * 把照片的新坐标告诉宿主（阶段 22.1 / 协议 4）。
+ *
+ * 只在嵌入时真的发出去（`sendToParent` 自己会短路）。**不传时间、不传名称**：
+ * 这条消息的语义只有"位置变了"，顺手改别的字段会让主应用的元数据被悄悄覆盖。
+ */
+export function sendPhotoLocation(
+  photoId: string,
+  lat: number,
+  lng: number,
+  source: 'user' | 'exif' = 'user',
+): void {
+  if (photoId.length === 0) return;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  sendToParent({ type: 'photo-location', photoId, lat, lng, source });
 }

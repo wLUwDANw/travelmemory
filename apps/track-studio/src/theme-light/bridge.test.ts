@@ -99,7 +99,7 @@ describe('initBridge —— 嵌入模式', () => {
     expect(postMessage).toHaveBeenCalledTimes(1);
     expect(postMessage.mock.calls[0][0]).toEqual({ type: 'ready' });
 
-    dispatch({ type: 'init', protocol: 3, payload: { photos: photosPayload() } }, window.location.origin);
+    dispatch({ type: 'init', protocol: 4, payload: { photos: photosPayload() } }, window.location.origin);
     expect(onInit).toHaveBeenCalledTimes(1);
     cleanup();
   });
@@ -109,10 +109,10 @@ describe('initBridge —— 嵌入模式', () => {
     const onInit = vi.fn();
     const cleanup = initBridge({ onInit, onPhotosUpdate: () => {} });
 
-    dispatch({ type: 'init', protocol: 3, payload: {} }, 'https://evil.example');
+    dispatch({ type: 'init', protocol: 4, payload: {} }, 'https://evil.example');
     expect(onInit).not.toHaveBeenCalled();
 
-    dispatch({ type: 'init', protocol: 3, payload: {} }, window.location.origin);
+    dispatch({ type: 'init', protocol: 4, payload: {} }, window.location.origin);
     expect(onInit).toHaveBeenCalledTimes(1);
     cleanup();
   });
@@ -136,7 +136,7 @@ describe('initBridge —— 嵌入模式', () => {
     const identity = { ed25519Priv: '11'.repeat(32), ed25519Pub: 'ed25519:deadbeef' };
 
     dispatch(
-      { type: 'init', protocol: 3, payload: { identity, photos: photosPayload() } },
+      { type: 'init', protocol: 4, payload: { identity, photos: photosPayload() } },
       window.location.origin,
     );
 
@@ -155,7 +155,7 @@ describe('initBridge —— 嵌入模式', () => {
     const onInit = vi.fn();
     const cleanup = initBridge({ onInit, onPhotosUpdate: () => {} });
     cleanup();
-    dispatch({ type: 'init', protocol: 3, payload: {} }, window.location.origin);
+    dispatch({ type: 'init', protocol: 4, payload: {} }, window.location.origin);
     expect(onInit).not.toHaveBeenCalled();
   });
 });
@@ -262,7 +262,7 @@ describe('协议版本闸（P3）', () => {
       sent.some(
         (message) =>
           message.type === 'error' &&
-          (message.message ?? '').includes('协议版本不匹配（期望 3，收到 1）'),
+          (message.message ?? '').includes('协议版本不匹配（期望 4，收到 1）'),
       ),
     ).toBe(true);
     cleanup();

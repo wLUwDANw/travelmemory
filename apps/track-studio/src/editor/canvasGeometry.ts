@@ -19,15 +19,15 @@
 import { invMercX, invMercY, mercX, mercY } from '@travelmemory/geo';
 import type { Projection } from '@travelmemory/trail';
 
+import type { FitOptions, LatLng } from '../map/types';
+
 export interface ScreenPoint {
   x: number;
   y: number;
 }
 
-export interface LatLng {
-  lng: number;
-  lat: number;
-}
+/** 与 `map/types` 同一个形状；本地 re-export 是为了不让老调用方改 import。 */
+export type { LatLng };
 
 /** WGS84 → 画布像素（与 `analyticProjection` 的公式逐字一致）。 */
 export function stopToScreen(lng: number, lat: number, proj: Projection): ScreenPoint {
@@ -45,22 +45,40 @@ export function screenToWgs84(proj: Projection, x: number, y: number): LatLng {
 }
 
 /**
- * 一组站点坐标的初始视野（中心 + 建议缩放）。
+ * 把一组坐标装进视口：返回中心 + 缩放（阶段 22.1，`fitStops` 的实现）。
  *
- * 没有坐标时回落到"看中国全域"（与补点页 `DEFAULT_VIEW` 同一组数，避免两个页面
- * 打开时视野差一截）。只有一站时给一个近距离的固定缩放，否则 `span = 0` 会除零。
+ * ## 与 `viewForStops` 的关系
+ *
+ * `viewForStops` 是它的老名字，语义只有"初始视野"。现在**选来源、导入照片、
+ * 点「回到全程」** 都要 fit 到同一份东西，所以把"留白 / 上下限"抽成参数，
+ * 一处实现、三处调用 —— 三份各自算一遍的话，同一个行程在地图上会跳三下。
+ *
+ * ## 几个边界
+ *
+ * - 没有点：回落到"看中国全域"，且**不**声称这是 fit（调用方应自己表达空态）；
+ * - 只有一个点：给 `maxZoom`（默认 16），不无限放大 —— 一个点放大到 20 级
+ *   屏幕上只有一片灰，用户会以为地图坏了；
+ * - `padding` 是**单边**留白：浮层 chip 与底部 dock 都压在边缘，不留会把首末站
+ *   塞到按钮底下。
  */
-export function viewForStops(
+export function fitView(
   points: readonly LatLng[],
   viewport: { width: number; height: number } = { width: 1280, height: 800 },
-  fallbackZoom = 4.4,
+  options: FitOptions = {},
 ): { center: LatLng; zoom: number } {
-  if (points.length === 0) return { center: { lng: 104.2, lat: 35.6 }, zoom: fallbackZoom };
+  const padding = options.padding ?? 48;
+  const maxZoom = options.maxZoom ?? 16;
+  const minZoom = options.minZoom ?? 3;
+  const singleZoom = options.singleZoom ?? 14;
+
+  if (points.length === 0) return { center: { lng: 104.2, lat: 35.6 }, zoom: 4.4 };
+
   let minLng = points[0].lng;
   let maxLng = points[0].lng;
   let minLat = points[0].lat;
   let maxLat = points[0].lat;
   for (const point of points) {
+    if (!Number.isFinite(point.lng) || !Number.isFinite(point.lat)) continue;
     minLng = Math.min(minLng, point.lng);
     maxLng = Math.max(maxLng, point.lng);
     minLat = Math.min(minLat, point.lat);
@@ -72,15 +90,32 @@ export function viewForStops(
   const spanY = Math.abs(mercY(maxLat) - mercY(minLat));
 
   // `scale = 256 * 2^zoom`（见 `analyticProjection`）：把包围盒装进可用视口反解 zoom。
-  const usableW = Math.max(120, viewport.width - 160);
-  const usableH = Math.max(120, viewport.height - 160);
+  const usableW = Math.max(64, viewport.width - padding * 2);
+  const usableH = Math.max(64, viewport.height - padding * 2);
   const fitX = spanX > 0 ? usableW / spanX : Number.POSITIVE_INFINITY;
   const fitY = spanY > 0 ? usableH / spanY : Number.POSITIVE_INFINITY;
   const scale = Math.min(fitX, fitY);
   if (!Number.isFinite(scale)) {
-    // 只有一个点（或所有点重合）：给一个"能看清街道"的固定级别
-    return { center, zoom: 12 };
+    // 只有一个点（或所有点重合）：给一个"能看清街道"的级别，别放大到失真
+    return { center, zoom: Math.min(maxZoom, singleZoom) };
   }
   const zoom = Math.log2(scale / 256);
-  return { center, zoom: Math.max(3, Math.min(16, zoom)) };
+  return { center, zoom: Math.max(minZoom, Math.min(maxZoom, zoom)) };
+}
+
+/**
+ * 一组站点坐标的初始视野（中心 + 建议缩放）。
+ *
+ * 保留这个名字是因为播放页与既有测试都按它调用；实现已收敛到 `fitView`，
+ * 老行为（单边 80px 留白）由这里的默认值维持。
+ */
+export function viewForStops(
+  points: readonly LatLng[],
+  viewport: { width: number; height: number } = { width: 1280, height: 800 },
+  fallbackZoom = 4.4,
+): { center: LatLng; zoom: number } {
+  if (points.length === 0) return { center: { lng: 104.2, lat: 35.6 }, zoom: fallbackZoom };
+  // `singleZoom: 12` 是阶段 18 的既有行为（单站时看得到周围街区）；
+  // 改它会动到播放页的初始视野，不是本阶段要改的东西
+  return fitView(points, viewport, { padding: 80, maxZoom: 16, minZoom: 3, singleZoom: 12 });
 }

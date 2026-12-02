@@ -46,7 +46,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 
-import type { PhotoListItem } from '../../services/api/photos';
+import { patchPhotoLocation, userLibrary, type PhotoListItem } from '../../services/api/photos';
 import type { TripView } from '../../services/api/trips';
 import type { ModuleId } from '@travelmemory/module-contract';
 import type { UnpackedPlace } from '../../types/share';
@@ -131,7 +131,15 @@ export function MapPage({
   const fuzzyCount = useMemo(() => countFuzzyCircles(plan.items), [plan]);
   const shareCount = useMemo(() => points.filter((p) => p.source === 'share').length, [points]);
   // 照片总数直接数照片库，不再从行程反推 —— 阶段 7 之后照片可以不属于任何行程
-  const photoTotal = photos.length;
+  /**
+   * 用户照片库（阶段 22.1）：滤掉 `platform='demo'` 的种子行。
+   *
+   * 这一层过滤而不是各组件各滤一次 —— 库里那些行是评测语料，用户不该看见；
+   * 但只要有一个入口漏了，用户就会看到"一排空白图片"（已发生过）。
+   * 演示行程的照片不走这条链（它们在子应用的草稿里），所以这里全滤掉是对的。
+   */
+  const libraryPhotos = useMemo(() => userLibrary(photos), [photos]);
+  const photoTotal = libraryPhotos.length;
 
   /** 导入/新建完成：先让上层刷新数据，再请求地图飞过去。
    *  顺序不能反 —— 飞行的依据是新数据算出来的覆盖物。 */
@@ -140,10 +148,25 @@ export function MapPage({
     setFitSignal((n) => n + 1);
   }, [onTripsChanged]);
 
+  /**
+   * 小应用在画布上拖了照片 / 点了坐标（阶段 22.1 / 协议 4）。
+   *
+   * 这里**只落库 + 刷新**，不自己算 UI：`onTripsChanged` 会把照片库和行程重新拉一遍，
+   * 卡片下面的经纬度随之更新。失败要把错误抛回去 —— 桥会转成 `onError` 显示在嵌入层，
+   * 静默失败的后果是用户以为坐标存下了，下次打开又回到老位置。
+   */
+  const handleStudioPhotoLocation = useCallback(
+    async (update: { photoId: string; lat: number; lng: number; source: 'user' | 'exif' }) => {
+      await patchPhotoLocation(update.photoId, update.lat, update.lng);
+      await onTripsChanged?.();
+    },
+    [onTripsChanged],
+  );
+
   /** 待补位置的照片数（W12-2b）。用后端的 `hasLocation`，**不拿 lat 判空**。 */
   const missingLocationCount = useMemo(
-    () => photos.filter((photo) => !photo.hasLocation).length,
-    [photos],
+    () => libraryPhotos.filter((photo) => !photo.hasLocation).length,
+    [libraryPhotos],
   );
 
   /**
@@ -326,7 +349,7 @@ export function MapPage({
           </SheetHeader>
           <TripDrawer
             trips={trips}
-            photos={photos}
+            photos={libraryPhotos}
             visibility={visibility}
             onToggleLayer={(layer) => setVisibility((v) => toggleLayer(v, layer))}
             shareCount={shareCount}
@@ -369,7 +392,7 @@ export function MapPage({
       {/* 轨迹回放层：全屏模态，盖住整页。开关在 replayFlag（VITE_TRAIL_REPLAY）。 */}
       <ReplayStage
         trip={replayTrip}
-        photos={photos}
+        photos={libraryPhotos}
         open={replayTrip !== null}
         onOpenChange={(next) => {
           if (!next) setReplayTrip(null);
@@ -395,7 +418,7 @@ export function MapPage({
           import.meta.env）；补标成功后走 handleTripsChanged 刷新照片库与地图。 */}
       <LocationEditor
         open={locationEditorOpen}
-        photos={photos}
+        photos={libraryPhotos}
         jsKey={AMAP_JS_KEY}
         securityCode={AMAP_SECURITY_CODE}
         onTripsChanged={handleTripsChanged}
@@ -409,8 +432,10 @@ export function MapPage({
         open={studio !== null}
         mode={studio?.mode ?? 'track'}
         trip={studio?.trip}
-        photos={photos}
+        photos={libraryPhotos}
+        trips={trips}
         onTripsChanged={handleTripsChanged}
+        onPhotoLocation={handleStudioPhotoLocation}
         onClose={() => setStudio(null)}
       />
     </div>

@@ -169,6 +169,73 @@ describe('createStudioBridge —— 子 → 父消息转发', () => {
     bridge.dispose();
   });
 
+  it('request-trip 的回值被包成 trip-photos 发回去（带 tripId）', async () => {
+    const frame = makeFrame();
+    const photo = {
+      id: 'p1',
+      bytes: new Uint8Array([1, 2, 3]).buffer,
+      name: 'a.jpg',
+      thumbnailDataUrl: 'data:image/jpeg;base64,AA==',
+    };
+    const bridge = createStudioBridge({
+      iframe: frame.iframe,
+      targetOrigin: TARGET,
+      handlers: {
+        onReady: () => ({}),
+        onRequestTrip: async (tripId) => (tripId === 't1' ? [photo] : []),
+      },
+    });
+    frame.postMessage.mockClear();
+
+    dispatch({ type: 'request-trip', tripId: 't1' }, TARGET, frame.contentWindow);
+    await flush();
+
+    const sent = frame.postMessage.mock.calls.map((call) => call[0] as {
+      type?: string;
+      tripId?: string;
+      photos?: unknown[];
+    });
+    const reply = sent.find((message) => message.type === 'trip-photos');
+    expect(reply).toBeDefined();
+    // tripId 必须原样回带：用户连点两趟时，后发的可能先到
+    expect(reply?.tripId).toBe('t1');
+    expect(reply?.photos).toHaveLength(1);
+    bridge.dispose();
+  });
+
+  it('photo-location 转给上层；坐标非法时报 onError 而不是静默丢弃', async () => {
+    const frame = makeFrame();
+    const onPhotoLocation = vi.fn();
+    const onError = vi.fn();
+    const bridge = createStudioBridge({
+      iframe: frame.iframe,
+      targetOrigin: TARGET,
+      handlers: { onReady: () => ({}), onPhotoLocation, onError },
+    });
+
+    dispatch(
+      { type: 'photo-location', photoId: 'p1', lat: 30, lng: 120, source: 'user' },
+      TARGET,
+      frame.contentWindow,
+    );
+    await flush();
+    expect(onPhotoLocation).toHaveBeenCalledWith({
+      photoId: 'p1',
+      lat: 30,
+      lng: 120,
+      source: 'user',
+    });
+
+    dispatch(
+      { type: 'photo-location', photoId: 'p1', lat: 'x', lng: 120, source: 'user' },
+      TARGET,
+      frame.contentWindow,
+    );
+    await flush();
+    expect(onError).toHaveBeenCalled();
+    bridge.dispose();
+  });
+
   it('request-close 交给上层（宿主决定关哪一层）', async () => {
     const frame = makeFrame();
     const onRequestClose = vi.fn();
@@ -369,7 +436,7 @@ describe('共享契约 fixtures（阶段 17）', () => {
     expect(isHostToChildMessage(sent)).toBe(true);
     expect((sent as { type: string }).type).toBe('init');
     // 版本写在信封顶层（不在 payload 里）：子应用要在解析照片前就能拒绝
-    expect((sent as { protocol: number }).protocol).toBe(3);
+    expect((sent as { protocol: number }).protocol).toBe(4);
     bridge.dispose();
   });
 

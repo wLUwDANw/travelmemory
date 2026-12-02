@@ -32,6 +32,15 @@
 import { gcj02ToWgs84, invMercX, invMercY, mercX, mercY } from '@travelmemory/geo';
 import { analyticProjection, type Projection } from '@travelmemory/trail';
 
+import { fitView } from '../editor/canvasGeometry';
+import type {
+  EditorMapController,
+  FitOptions,
+  LatLng,
+  MapView,
+  ScreenPoint,
+} from './types';
+
 import {
   loadProvinces,
   outlineCacheKey,
@@ -48,7 +57,7 @@ function gridSpacingFor(zoom: number): number {
   return 0.5;
 }
 
-export type GridClickHandler = (lng: number, lat: number) => void;
+export type GridClickHandler = (lng: number, lat: number, at: ScreenPoint) => void;
 
 /**
  * 屏幕点 → 平面坐标（**调用方声明的坐标系**，不做任何基准换算）。
@@ -96,7 +105,6 @@ export function planeToWgs84(
 const PALETTES = {
   dark: {
     bg: ['#0a1523', '#070c16', '#04070d'],
-    crosshair: 'rgba(34,211,238,0.35)',
     gridLine: 'rgba(125,211,252,0.09)',
     label: 'rgba(124,142,166,0.7)',
     outline: {
@@ -109,7 +117,6 @@ const PALETTES = {
   light: {
     // 浅色底上压低对比：格网是参照物，不该比照片点更显眼
     bg: ['#ffffff', '#f5f9fd', '#e9f0f8'],
-    crosshair: 'rgba(14,123,181,0.38)',
     gridLine: 'rgba(14,123,181,0.13)',
     label: 'rgba(91,107,127,0.78)',
     outline: {
@@ -159,9 +166,11 @@ function createOutlineSurface(
   return { canvas: fallback, ctx };
 }
 
-export interface GridMapController {
+export interface GridMapController extends EditorMapController {
   /** 永远是 `'grid'`：本主题不加载任何底图 SDK。 */
   readonly kind: 'grid';
+  /** 格网没有"降级"这回事：它本来就是兜底。 */
+  readonly fallback: false;
   /**
    * 传入的 `center`（以及内部平面）所用的坐标系。
    *
@@ -175,6 +184,8 @@ export interface GridMapController {
   setZoom(zoom: number): void;
   setInteractive(enabled: boolean): void;
   onClick(handler: GridClickHandler): void;
+  /** 右键（移动端长按由 UI 层合成，见 `workbenchCommands`）。 */
+  onContextMenu(handler: GridClickHandler): void;
   /** 自绘格网没有瓦片要等，**立即** resolve（调用方据此揭幕）。 */
   whenReady(): Promise<void>;
   /** 省界轮廓是否已就绪（`false` = 仍在画格网）。播放页据此决定要不要让内核画格网。 */
@@ -238,6 +249,9 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
   let zoom = options.zoom;
   let interactive = options.interactive;
   let clickHandler: GridClickHandler | null = null;
+  let contextHandler: GridClickHandler | null = null;
+  /** 后注册的视图订阅者（`onViewChange`）。构造参数里那个是"第一个"。 */
+  const viewHandlers: Array<(view: MapView) => void> = [];
   let width = 0;
   let height = 0;
   let dragging = false;
@@ -308,14 +322,11 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
       paintGrid(proj);
     }
 
-    // 中心十字：让"镜头在哪"一眼可见（两种底图都保留，它是取点时的参照物）
-    ctx.strokeStyle = palette.crosshair;
-    ctx.beginPath();
-    ctx.moveTo(width / 2 - 7, height / 2);
-    ctx.lineTo(width / 2 + 7, height / 2);
-    ctx.moveTo(width / 2, height / 2 - 7);
-    ctx.lineTo(width / 2, height / 2 + 7);
-    ctx.stroke();
+    // 阶段 22.1：**不再画中心十字**。
+    // 用户的原话是"地图中间有个十字，像个靶心，不知道干啥用的"。它原本是给
+    // 补点页当"取点参照"的，但那个页面已经改成"点哪放哪"，十字既不是准星
+    // （落点由指针位置决定）也不承担任何交互 —— 纯装饰，还让人以为要拖它。
+    // 补坐标的视觉提示改由浮层文案 + 指针位置承担（见 CanvasEditor 的 placing-hint）。
   };
 
   /** 经纬格网（省界不可用时的底图，与阶段 13 逐字相同）。 */
@@ -396,7 +407,9 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
   /** 视图变更统一走这里：**先**合并重绘，**再**通知订阅方（顺序不能反）。 */
   const queueViewChange = (): void => {
     schedule();
-    options.onViewChange?.({ lng: centerLng, lat: centerLat, zoom });
+    const view = { lng: centerLng, lat: centerLat, zoom };
+    options.onViewChange?.(view);
+    for (const handler of viewHandlers) handler(view);
   };
 
   const measure = (): void => {
@@ -414,8 +427,15 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
    * 再过 `planeToWgs84` 换基准。补点页的平面本来就是 WGS84，第二步是恒等变换 ——
    * 这里不能无条件 `gcj02ToWgs84`，否则补点页会整体偏 500m。
    */
+  /** 客户端坐标 → 容器内像素（菜单/浮层要按这个定位）。 */
+  const toLocal = (clientX: number, clientY: number): ScreenPoint => {
+    // 用 `container` 而不是 canvas：播放页不建 canvas，但标记仍要定位。
+    const rect = container.getBoundingClientRect();
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  };
+
   const toLngLat = (clientX: number, clientY: number): { lng: number; lat: number } => {
-    const rect = canvas.getBoundingClientRect();
+    const rect = container.getBoundingClientRect();
     const plane = screenPointToPlane(projectionOf(), clientX - rect.left, clientY - rect.top);
     return planeToWgs84(options.coordinateSystem, plane.lng, plane.lat);
   };
@@ -426,7 +446,11 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
     moved = false;
     lastX = event.clientX;
     lastY = event.clientY;
-    canvas.setPointerCapture(event.pointerId);
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // jsdom / 老浏览器没有指针捕获：拖动不依赖它（只是手指滑出画布时会断）
+    }
   };
 
   const onPointerMove = (event: PointerEvent): void => {
@@ -439,7 +463,10 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
     const proj = projectionOf();
     centerLng = invMercX(mercX(centerLng) - dx / proj.scaleX);
     centerLat = invMercY(mercY(centerLat) - dy / proj.scaleY);
-    schedule();
+    // **每一帧都通知**，不是等松手。叠在 canvas 上的是 DOM 站点标记与 SVG 连线，
+    // 它们只认 `onViewChange` 给的视图；只在 moveend 通知的话，拖动全程它们都钉在
+    // 原来的屏幕位置 —— 用户看到的就是"地图走了、轨迹留在原地"。
+    queueViewChange();
   };
 
   const onPointerUp = (event: PointerEvent): void => {
@@ -455,9 +482,19 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
       queueViewChange();
       return;
     }
+    const at = toLocal(event.clientX, event.clientY);
     if (!clickHandler) return;
     const point = toLngLat(event.clientX, event.clientY);
-    clickHandler(point.lng, point.lat);
+    clickHandler(point.lng, point.lat, at);
+  };
+
+  const onContextMenu = (event: MouseEvent): void => {
+    if (!interactive) return;
+    // 不 preventDefault 就会弹出浏览器的"另存为/检查"菜单，把自己那块菜单盖掉
+    event.preventDefault();
+    if (!contextHandler) return;
+    const point = toLngLat(event.clientX, event.clientY);
+    contextHandler(point.lng, point.lat, toLocal(event.clientX, event.clientY));
   };
 
   const onWheel = (event: WheelEvent): void => {
@@ -467,17 +504,17 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
     queueViewChange();
   };
 
-  if (wantsCanvas) {
-    // 尺寸必须先量：`paint` 在 width/height 为 0 时直接返回（播放页也会走到这里）
-    measure();
-    window.addEventListener('resize', measure);
-  }
+  // 尺寸无条件量：`toScreen/fromScreen` 需要它，而它们与"画不画格网"无关
+  // （播放页 `paintGrid:false` 也要把标记放到正确位置）。
+  measure();
+  window.addEventListener('resize', measure);
 
   if (options.paintGrid) {
     // 交互只挂在"需要用户操作底图"的页面（补点页）；播放页的相机由主循环驱动
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('contextmenu', onContextMenu);
     canvas.addEventListener('wheel', onWheel, { passive: false });
   }
 
@@ -507,6 +544,7 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
 
   return {
     kind: 'grid',
+    fallback: false,
     coordinateSystem: options.coordinateSystem,
     whenReady(): Promise<void> {
       return Promise.resolve();
@@ -535,6 +573,43 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
     onClick(handler: GridClickHandler): void {
       clickHandler = handler;
     },
+    onContextMenu(handler: GridClickHandler): void {
+      contextHandler = handler;
+    },
+    onViewChange(handler: (view: MapView) => void): void {
+      viewHandlers.push(handler);
+    },
+    getView(): MapView {
+      return { lng: centerLng, lat: centerLat, zoom };
+    },
+    /**
+     * 平面坐标 → 容器内像素。
+     *
+     * 这里的"经纬度"是**本平面**的（编辑态 = WGS84；播放态 = GCJ）。
+     * 与 `screenPointToPlane` 一样，它不做基准换算 —— 换基准是适配层的责任。
+     */
+    toScreen(lng: number, lat: number): ScreenPoint {
+      const proj = projectionOf();
+      return {
+        x: proj.ox + (mercX(lng) - proj.cx) * proj.scaleX,
+        y: proj.oy + (mercY(lat) - proj.cy) * proj.scaleY,
+      };
+    },
+    fromScreen(x: number, y: number): LatLng {
+      return screenPointToPlane(projectionOf(), x, y);
+    },
+    fit(points: readonly LatLng[], fitOptions?: FitOptions): void {
+      if (points.length === 0) return;
+      const next = fitView(
+        points,
+        { width: Math.max(1, width), height: Math.max(1, height) },
+        fitOptions,
+      );
+      centerLng = next.center.lng;
+      centerLat = next.center.lat;
+      zoom = next.zoom;
+      queueViewChange();
+    },
     destroy(): void {
       destroyed = true;
       outlineCache = null;
@@ -544,6 +619,7 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointermove', onPointerMove);
         canvas.removeEventListener('pointerup', onPointerUp);
+        canvas.removeEventListener('contextmenu', onContextMenu);
         canvas.removeEventListener('wheel', onWheel);
         if (canvas.parentElement === container) container.removeChild(canvas);
       }

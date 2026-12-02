@@ -27,6 +27,7 @@ function photo(overrides: Partial<PhotoListItem> & { id: string }): PhotoListIte
     tzName: null,
     lat: null,
     lng: null,
+    platform: 'web',
     coordSystem: 'WGS84',
     locationSource: null,
     hasLocation: false,

@@ -120,6 +120,7 @@ def _to_list_item(photo: Photo) -> PhotoListItem:
     return PhotoListItem(
         id=str(photo.id),
         hash=photo.hash or "",
+        platform=photo.platform,
         taken_at=iso_or_none(photo.taken_at),
         taken_at_local=iso_or_none(photo.taken_at_local),
         tz_name=photo.tz_name,

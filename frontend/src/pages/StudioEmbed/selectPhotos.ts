@@ -9,9 +9,43 @@
  * 小应用按传入顺序展开成轨迹点，顺序错了回放会走回头路。
  */
 
-import type { PhotoListItem } from '../../services/api/photos';
+import { userLibrary, type PhotoListItem } from '../../services/api/photos';
 import type { TripView } from '../../services/api/trips';
-import type { ModuleId } from '@travelmemory/module-contract';
+import type { BridgeTripSummary, ModuleId } from '@travelmemory/module-contract';
+
+/**
+ * 行程 → 桥用的摘要（阶段 22.1 / 协议 4）。
+ *
+ * 只带"列表能显示的东西"：标题、张数、日期范围、有坐标的张数。详情等用户点开
+ * 再走 `request-trip` 取 —— 见 `BridgeTripSummary` 的说明。
+ */
+export function toTripSummary(
+  trip: TripView,
+  library: readonly PhotoListItem[],
+): BridgeTripSummary {
+  const byId = new Map(library.map((photo) => [photo.id, photo]));
+  let mapped = 0;
+  let minDate: string | null = null;
+  let maxDate: string | null = null;
+  for (const item of trip.items) {
+    if (item.lat !== null && item.lng !== null) mapped += 1;
+    const photo = byId.get(item.photoId);
+    const day = (photo?.takenAtLocal ?? photo?.takenAt ?? item.takenAt ?? '').slice(0, 10);
+    if (day.length === 10) {
+      if (!minDate || day < minDate) minDate = day;
+      if (!maxDate || day > maxDate) maxDate = day;
+    }
+  }
+  const summary: BridgeTripSummary = {
+    id: trip.id,
+    title: trip.title,
+    photoCount: trip.items.length,
+    mappedPhotoCount: mapped,
+  };
+  if (minDate) summary.coverDateStart = minDate;
+  if (maxDate) summary.coverDateEnd = maxDate;
+  return summary;
+}
 
 /**
  * 挑照片。
@@ -31,10 +65,12 @@ export function selectBridgePhotos(
   trip: TripView | undefined,
   library: readonly PhotoListItem[],
 ): PhotoListItem[] {
-  if (mode === 'track') return [...library];
+  // 两个模式都先滤演示行：它们没有缩略图，传过去只会被丢弃（还会让用户以为照片丢了）
+  const userPhotos = userLibrary(library);
+  if (mode === 'track') return userPhotos;
 
   const byId = new Map<string, PhotoListItem>();
-  for (const photo of library) {
+  for (const photo of userPhotos) {
     // 照片库理论上不会重复 id；万一重复，先出现的那条为准（与列表渲染一致）
     if (!byId.has(photo.id)) byId.set(photo.id, photo);
   }

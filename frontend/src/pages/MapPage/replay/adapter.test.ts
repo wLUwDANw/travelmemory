@@ -13,6 +13,7 @@ function photo(id: string, over: Partial<PhotoListItem> = {}): PhotoListItem {
     tzName: null,
     lat: null,
     lng: null,
+    platform: 'web',
     coordSystem: 'WGS84',
     locationSource: null,
     hasLocation: false,

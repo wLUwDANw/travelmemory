@@ -213,6 +213,7 @@ function asCount(value: unknown): number {
  *  把 snake_case 与 camelCase 合成一个接口，就是在骗 TypeScript。
  */
 export interface RawPhotoListItem {
+  platform?: unknown;
   id?: unknown;
   hash?: unknown;
   taken_at?: unknown;
@@ -232,6 +233,15 @@ export interface RawPhotoListItem {
 export interface PhotoListItem {
   id: string;
   hash: string;
+  /**
+   * 设备/平台（阶段 22.1）：web / android / ios / **demo**。
+   *
+   * `demo` 是 `make seed-photos` 合成的元数据行，从来没有缩略图。照片库与
+   * "传给小应用的照片"都必须把它过滤掉 —— 否则用户看到的是一排空白方块。
+   * 老后端不返回这个字段，`toPhotoListItem` 折成 `'web'`（宁可多显示一张，
+   * 也不要把用户的照片误藏）。
+   */
+  platform: string;
   takenAt: string | null;
   takenAtLocal: string | null;
   tzName: string | null;
@@ -247,12 +257,31 @@ export interface PhotoListItem {
   createdAt: string;
 }
 
+/**
+ * 演示占位照片（阶段 22.1）。
+ *
+ * `make seed-photos` 造的是**纯元数据行**（`platform='demo'`），从来没有缩略图。
+ * 它们进照片库就是一排空白方块 —— 用户的原话是"我照片库里应该就是我导入的图片"。
+ *
+ * 为什么只在展示层过滤、不从库里删：这些行是评测语料的时间与位置来源，
+ * 删掉会让日报与检索实验少掉一半样本。**隐藏不等于销毁**。
+ */
+export function isDemoPhoto(photo: Pick<PhotoListItem, 'platform'>): boolean {
+  return photo.platform === 'demo';
+}
+
+/** 用户照片库：滤掉演示占位行。所有"给用户看 / 给用户选"的入口都该过它。 */
+export function userLibrary(library: readonly PhotoListItem[]): PhotoListItem[] {
+  return library.filter((photo) => !isDemoPhoto(photo));
+}
+
 /** 线格式 → 前端形态。类型不对一律折成 null/默认值，不放 undefined 渗进下游。 */
 export function toPhotoListItem(raw: RawPhotoListItem | null | undefined): PhotoListItem {
   const source: RawPhotoListItem = raw ?? {};
   return {
     id: asString(source.id) ?? '',
     hash: asString(source.hash) ?? '',
+    platform: asString(source.platform) ?? 'web',
     takenAt: asString(source.taken_at),
     takenAtLocal: asString(source.taken_at_local),
     tzName: asString(source.tz_name),

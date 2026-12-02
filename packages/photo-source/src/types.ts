@@ -44,6 +44,16 @@ export interface SystemPhoto {
   lng?: number;
   /** base64 data URL，解码后 ≤ `MAX_THUMBNAIL_BYTES`。 */
   thumbnailDataUrl: string;
+  /**
+   * 来源（阶段 22.1）：用户导入的，还是演示数据生成的。
+   *
+   * 为什么必须在**数据里**区分而不是"看 id 前缀"：演示照片的坐标与时间是真的
+   * （它们是评测语料的种子），只有缩略图是程序化画的。混进用户照片库以后，
+   * 用户看到一排空白方块，会以为导入失败。缺省 = `'user'`（老数据没有这个字段）。
+   */
+  sourceKind?: 'user' | 'demo';
+  /** 明确不进用户照片库。缺省视作 `false`。 */
+  hiddenInLibrary?: boolean;
 }
 
 /** 一个可切换的照片来源。UI 只认这个接口，不关心照片从哪来。 */

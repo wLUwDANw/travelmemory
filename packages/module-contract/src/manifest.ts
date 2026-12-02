@@ -32,7 +32,7 @@ export const MODULES = [
   {
     id: 'track',
     title: '轨迹演示',
-    protocol: 3,
+    protocol: 4,
     /** 宿主读哪个环境变量拿 origin（留空则用 `devPort`）。 */
     devUrlEnv: 'VITE_STUDIO_TRACK_URL',
     devPort: 5174,
@@ -47,7 +47,7 @@ export const MODULES = [
   {
     id: 'share',
     title: '分享旅程',
-    protocol: 3,
+    protocol: 4,
     devUrlEnv: 'VITE_STUDIO_SHARE_URL',
     devPort: 5175,
     packageName: '@travelmemory/trailshare-standalone',

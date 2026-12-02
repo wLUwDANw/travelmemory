@@ -39,7 +39,16 @@ import {
   type SystemPhoto,
 } from '@travelmemory/photo-source';
 
-import { initBridge, isEmbedded, parseBridgePhotos, requestClose, sendToParent } from './bridge';
+import {
+  initBridge,
+  isEmbedded,
+  parseBridgePhotos,
+  requestClose,
+  requestTrip,
+  sendPhotoLocation,
+  sendToParent,
+} from './bridge';
+import { parseBridgeTrips, type BridgeTripSummary } from '@travelmemory/module-contract';
 import { loadIdentity, setInjectedIdentity } from '../core/identity';
 import { bundleToJson, downloadBlob } from '../core/journeyBuild';
 import {
@@ -64,6 +73,7 @@ import {
   type HistoryState,
 } from '../core/editorHistory';
 import { CanvasEditor } from '../editor/CanvasEditor';
+import { createTilesEditorMap } from '../online/tilesMap';
 import { ListEditor } from '../editor/ListEditor';
 import { PhotoTray, trayPhotos } from '../editor/PhotoTray';
 import { SourcePicker, type SourceGroup } from '../editor/SourcePicker';
@@ -116,6 +126,25 @@ function ThemeLightApp(): JSX.Element {
   const [sourceOpen, setSourceOpen] = useState(false);
   /** 正在等"点地图定位置"的那张照片。 */
   const [placingPhotoId, setPlacingPhotoId] = useState<string | null>(null);
+  /** 右键"在此处补坐标"记下的落点（等用户在托盘里挑一张）。 */
+  const [pendingPlaceAt, setPendingPlaceAt] = useState<{ lat: number; lng: number } | null>(null);
+  /** 递增即"把视野装进全部站点"。 */
+  const [fitSignal, setFitSignal] = useState(0);
+  /** 一行临时提示。 */
+  const [toastText, setToastText] = useState<string | null>(null);
+  /** 刚导入/刚收到的照片：托盘置顶 + "刚刚导入"角标。 */
+  const [justImported, setJustImported] = useState<string[]>([]);
+  /** 当前来源显示名。 */
+  const [sourceName, setSourceName] = useState<string | null>(null);
+  /**
+   * 主应用已有行程的**摘要**（协议 4）。
+   *
+   * `init` 只带摘要，用户点开哪一趟才用 `requestTrip` 取哪一趟的照片 ——
+   * 否则 10 趟行程的握手要过几百条缩略图，而用户可能一眼都不看。
+   */
+  const [trips, setTrips] = useState<BridgeTripSummary[]>([]);
+  /** 正在等哪一趟行程的照片（用它丢掉过期的回包）。 */
+  const pendingTripRef = useRef<string | null>(null);
   const [embedded, setEmbedded] = useState(false);
   /** 是否收到过主应用的 `init`。没收到时编辑器显示"正在接收"，而不是"没有照片"。 */
   const [initReceived, setInitReceived] = useState(false);
@@ -161,11 +190,14 @@ function ThemeLightApp(): JSX.Element {
         const incoming = parseBridgePhotos(payload.photos);
         libraryPhotosRef.current = incoming;
         setInjectedPhotos(incoming);
+        setTrips(parseBridgeTrips(payload.trips));
 
         // 阶段 20：**收到照片就直接建草稿**，不再要求用户回首页点"从主应用相册选"。
         // 这一步同时决定了"进哪个视图"——编辑器初始视图是地图版。
         setHistory(createHistory(draftFromSystemPhotos(incoming, { title: JOURNEY_TITLE })));
         setInitReceived(true);
+        // 主应用的照片到了：把视野装进这些点（用户要求"窗口正好把轨迹罩住"）
+        setFitSignal((n) => n + 1);
 
         // §10.2：优先用主应用注入的身份；没有/invalid 时退回临时身份并说明。
         // 身份本身没有界面了（导出签名在深色版），但注入必须做 —— `loadIdentity`
@@ -177,6 +209,24 @@ function ThemeLightApp(): JSX.Element {
       },
       // 主应用主动推新照片：**追加**而不是替换 —— 用户可能已经在画布上放过站、
       // 改过名，替换会把那些编排冲掉。`appendPhotos` 按 id 去重，重连不会翻倍。
+      // 主应用送来了某一趟行程的照片（回应 `requestTrip`）
+      onTripPhotos: (tripId, photos) => {
+        // 用户连点两趟：先发的可能后到，过期回包直接丢
+        if (pendingTripRef.current && pendingTripRef.current !== tripId) return;
+        pendingTripRef.current = null;
+        if (photos.length === 0) {
+          setError('这一趟还没有能上轨迹的照片（主应用只保存缩略图，换过浏览器需要重新导入）');
+          return;
+        }
+        setHistory(createHistory(draftFromSystemPhotos(photos, { title: JOURNEY_TITLE })));
+        libraryPhotosRef.current = photos;
+        setInjectedPhotos(photos);
+        setInitReceived(true);
+        setJustImported([]);
+        setNav(createNav());
+        setPlacingPhotoId(null);
+        setFitSignal((n) => n + 1);
+      },
       onPhotosUpdate: (next) => {
         libraryPhotosRef.current = next;
         setInjectedPhotos(next);
@@ -185,6 +235,13 @@ function ThemeLightApp(): JSX.Element {
       },
     });
   }, []);
+
+  /* 临时提示：3.5 秒后自己消失 */
+  useEffect(() => {
+    if (!toastText) return;
+    const timer = window.setTimeout(() => setToastText(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [toastText]);
 
   /* ── 撤销/重做快捷键（与深色版同一套判定） ──────────────────── */
   useEffect(() => {
@@ -222,6 +279,11 @@ function ThemeLightApp(): JSX.Element {
     if (picked.length === 0) return;
     setHistory((state) => commit(state, appendPhotos(state.present, picked)));
     setInitReceived(true);
+    setJustImported(picked.map((photo) => photo.id));
+    setToastText(`已导入 ${picked.length} 张照片，已在照片托盘中显示`);
+    // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
+    setNav((state) => pushFrame(state, 'photo-tray'));
+    setFitSignal((n) => n + 1);
   }, []);
 
   const handlePickFiles = useCallback(async (): Promise<void> => {
@@ -295,7 +357,11 @@ function ThemeLightApp(): JSX.Element {
           ? commit(state, setPhotoLocation(state.present, placingPhotoId, lat, lng))
           : state,
       );
-      if (placingPhotoId) setNav((state) => setSelectedPhoto(state, placingPhotoId));
+      if (placingPhotoId) {
+        setNav((state) => setSelectedPhoto(state, placingPhotoId));
+        // 回传主应用：不这样做的话，用户在小应用里点完坐标、回主应用一看还是老的
+        sendPhotoLocation(placingPhotoId, lat, lng, 'user');
+      }
       setPlacingPhotoId(null);
     },
     [placingPhotoId],
@@ -411,6 +477,7 @@ function ThemeLightApp(): JSX.Element {
   /** 关指定层：两个抽屉可同时开着，点哪个的 × 就关哪个。 */
   const closeLayer = (target: 'list' | 'photo-tray'): void => {
     setNav((state) => dropLayer(state, target));
+    if (target === 'photo-tray') setPendingPlaceAt(null);
   };
 
   /** 同时开两层时收窄，否则窄屏上互相盖住（同深色版的理由）。 */
@@ -432,6 +499,18 @@ function ThemeLightApp(): JSX.Element {
   };
 
   const sourceGroups: SourceGroup[] = [
+    ...(trips.length > 0
+      ? [
+          {
+            title: '主应用已有行程',
+            items: trips.map((trip) => ({
+              id: `trip:${trip.id}`,
+              label: trip.title,
+              hint: `${trip.photoCount} 张 · ${trip.mappedPhotoCount} 个定位点`,
+            })),
+          },
+        ]
+      : []),
     {
       title: '主应用',
       items: [
@@ -454,6 +533,16 @@ function ThemeLightApp(): JSX.Element {
   ];
 
   const handlePickSource = (id: string): void => {
+    if (id.startsWith('trip:')) {
+      const tripId = id.slice('trip:'.length);
+      const summary = trips.find((item) => item.id === tripId);
+      setSourceName(summary?.title ?? '主应用行程');
+      pendingTripRef.current = tripId;
+      setError(null);
+      // 按需取：宿主回 `trip-photos`，由 `onTripPhotos` 接手（协议 4）
+      requestTrip(tripId);
+      return;
+    }
     if (id === 'main:library') {
       void handleAddPhotos();
       return;
@@ -468,6 +557,8 @@ function ThemeLightApp(): JSX.Element {
       setHistory(createHistory(next));
       setNav(createNav());
       setPlacingPhotoId(null);
+      setSourceName(demoSummaries().find((trip) => trip.id === id.slice(4))?.title ?? '演示案例');
+      setFitSignal((n) => n + 1);
     }
   };
 
@@ -484,6 +575,20 @@ function ThemeLightApp(): JSX.Element {
   return (
     <CanvasEditor
       {...shared}
+      mapFactory={createTilesEditorMap}
+      fitSignal={fitSignal}
+      toast={toastText}
+      textDrafts={nav.textDrafts}
+      onTextDraftChange={(key, value) => setNav((state) => setTextDraft(state, key, value))}
+      onPlacePhotoAt={(photoId, lat, lng) => {
+        setHistory((state) => commit(state, setPhotoLocation(state.present, photoId, lat, lng)));
+        sendPhotoLocation(photoId, lat, lng, 'user');
+      }}
+      onPickPhotoAt={(lat, lng) => {
+        setPendingPlaceAt({ lat, lng });
+        openLayer('photo-tray');
+      }}
+      onPhotoMoved={(photoId, lat, lng) => sendPhotoLocation(photoId, lat, lng, 'user')}
       onPreview={previewDraft}
       onCommit={applyDraft}
       onUndo={handleUndo}
@@ -502,7 +607,7 @@ function ThemeLightApp(): JSX.Element {
       onCancelPlacing={() => setPlacingPhotoId(null)}
       sourceSlot={
         <SourcePicker
-          currentLabel={embedded ? '主应用轨迹演示' : '本机照片'}
+          currentLabel={sourceName ?? (embedded ? '主应用轨迹演示' : '选择行程 / 演示 / 新建')}
           groups={sourceGroups}
           open={sourceOpen}
           onOpenChange={setSourceOpen}
@@ -524,6 +629,10 @@ function ThemeLightApp(): JSX.Element {
               <ListEditor
                 variant="drawer"
                 draft={draft}
+                textDrafts={nav.textDrafts}
+                onTextDraftChange={(key, value) =>
+                  setNav((state) => setTextDraft(state, key, value))
+                }
                 onChange={applyDraft}
                 onPlay={handleGenerate}
                 onBack={closeTop}
@@ -546,8 +655,26 @@ function ThemeLightApp(): JSX.Element {
                 draft={draft}
                 selectedPhotoId={nav.selectedPhotoId}
                 placingPhotoId={placingPhotoId}
+                highlightIds={justImported}
+                pickAtActive={pendingPlaceAt !== null}
+                onPickAt={(photoId) => {
+                  if (pendingPlaceAt) {
+                    setHistory((state) =>
+                      commit(
+                        state,
+                        setPhotoLocation(state.present, photoId, pendingPlaceAt.lat, pendingPlaceAt.lng),
+                      ),
+                    );
+                    sendPhotoLocation(photoId, pendingPlaceAt.lat, pendingPlaceAt.lng, 'user');
+                    setNav((state) => setSelectedPhoto(state, photoId));
+                  }
+                  setPendingPlaceAt(null);
+                }}
                 onSelect={(photoId) => setNav((state) => setSelectedPhoto(state, photoId))}
-                onLocate={(photoId) => setPlacingPhotoId(photoId)}
+                onLocate={(photoId) => {
+                  setPendingPlaceAt(null);
+                  setPlacingPhotoId(photoId);
+                }}
                 onAddPhotos={() => void handleAddPhotos()}
               />
             </FloatingDrawer>

@@ -31,8 +31,17 @@ import type { BridgePhoto } from './photos';
  * `init` 之后的行为约定：嵌入版收到照片就**直接进编辑器**，不再停在首页。
  * 宿主若还按 v2 的预期发一条 `photos-update` 然后等用户自己点"从主应用相册选"，
  * 两边对"进没进编辑器"的理解会不一致，那种不一致比崩溃更难查。
+ *
+ * 版本 4（阶段 22.1）：`init.trips` 从 `unknown[]` 变成 `BridgeTripSummary[]`，
+ * 并新增三条消息（子要行程 / 父给行程照片 / 子回传照片坐标）。
+ *
+ * **为什么必须升版本**：`init.trips` 的语义变了。v3 的宿主把整趟 `TripView` 塞进去，
+ * v4 的宿主塞的是摘要数组 —— 同一个字段名、完全不同的形状。子应用若按 v3 的预期读它，
+ * 拿到的是"摘要被当成行程"，表现为列表里全是空白名字而不是报错。另外
+ * `photo-location` 会**写回主应用的照片库**，v3 的宿主不认识它，用户拖完照片
+ * 以为坐标存下了、其实没有 —— 静默丢数据比崩溃更糟。
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** 注入给模块的身份。**只有两个键**（阶段 17 补做：别名已收口）。
  *
@@ -48,22 +57,75 @@ export interface BridgeIdentity {
   ed25519Pub: string;
 }
 
+/**
+ * 主应用已有行程的**摘要**（阶段 22.1）。
+ *
+ * 为什么不是整趟 `TripView`：一个行程可能挂着几十张照片的完整条目，
+ * 而来源选择器只需要"标题 + 张数 + 日期范围"就能列出来。把详情放进 `init` 会让
+ * 握手载荷随行程数线性膨胀（10 趟行程 × 40 张 = 一次过 400 条），而 99% 的情况下
+ * 用户只会点其中一趟。
+ *
+ * 选中之后再用 `request-trip` 按需取那一趟的照片 —— 载荷只跟"选了哪趟"有关。
+ */
+export interface BridgeTripSummary {
+  id: string;
+  title: string;
+  photoCount: number;
+  /** `YYYY-MM-DD`。没排过日期的行程不填。 */
+  coverDateStart?: string;
+  coverDateEnd?: string;
+  /** 其中有多少张有坐标（"能上轨迹"的张数，UI 用它给灰掉的项一个理由）。 */
+  mappedPhotoCount: number;
+}
+
 /** `init` 的载荷。字段保留 `unknown` 的地方是**有意**的：线上必须校验。 */
 export interface BridgeInitPayload {
   identity?: BridgeIdentity;
   photos?: BridgePhoto[];
-  /** 分享模式要预填的行程。当前两个模块都不消费，保留线格式位置。 */
-  trips?: unknown[];
+  /** 主应用已有行程的摘要列表（阶段 22.1）。分享模式只用其中一条。 */
+  trips?: BridgeTripSummary[];
+  /** 本次要直接打开的行程（share 模式）；不传 = 由子应用自己选。 */
+  activeTripId?: string;
 }
 
-/** 父 → 子：只有两种消息。 */
+/** 父 → 子。 */
 export type HostToChildMessage =
   | { type: 'init'; protocol: number; payload: BridgeInitPayload }
-  | { type: 'photos-update'; photos: BridgePhoto[] };
+  | { type: 'photos-update'; photos: BridgePhoto[] }
+  /**
+   * 某一趟主应用行程的照片（阶段 22.1，回应 `request-trip`）。
+   *
+   * `tripId` 必须回带：用户可以连点两个行程，先发的请求可能后到 ——
+   * 没有这个字段，子应用会把 A 的照片挂到 B 的标题下面。
+   */
+  | { type: 'trip-photos'; tripId: string; photos: BridgePhoto[] };
 
-/** 子 → 父：握手、导回、下载、报错。 */
+/** 子 → 父：握手、取行程、回传坐标、导回、下载、报错。 */
 export type ChildToHostMessage =
   | { type: 'ready' }
+  /**
+   * 「把这一趟行程的照片给我」（阶段 22.1）。
+   *
+   * 为什么要按需：`init` 只带摘要（见 `BridgeTripSummary`），用户点了哪趟才取哪趟。
+   * 宿主回一条 `trip-photos`（同样带 `tripId`）。
+   */
+  | { type: 'request-trip'; tripId: string }
+  /**
+   * 「这张照片的坐标改了」（阶段 22.1）。
+   *
+   * 来源只有两种：用户在画布上拖动照片钉（`user`），或子应用识别出了 EXIF（`exif`）。
+   * 宿主据此更新自己的照片库并落库 —— 不这样做的话，用户在小应用里拖完、
+   * 回主应用一看坐标还是老的，会认为"白拖了"。
+   *
+   * **只传坐标不传时间/名称**：这条消息的语义是"位置变了"，别的字段不该被它顺手改掉。
+   */
+  | {
+      type: 'photo-location';
+      photoId: string;
+      lat: number;
+      lng: number;
+      source: 'user' | 'exif';
+    }
   | { type: 'import-to-main'; journey: unknown }
   | { type: 'download'; blob: Blob; filename: string }
   /**
@@ -94,6 +156,9 @@ export function isHostToChildMessage(value: unknown): value is HostToChildMessag
   // 否则子应用会拿一份"不知道哪一版"的数据继续跑。
   if (value.type === 'init') return Number.isInteger(value.protocol) && isRecord(value.payload);
   if (value.type === 'photos-update') return Array.isArray(value.photos);
+  if (value.type === 'trip-photos') {
+    return typeof value.tripId === 'string' && Array.isArray(value.photos);
+  }
   return false;
 }
 
@@ -111,6 +176,18 @@ export function isChildToHostMessage(value: unknown): value is ChildToHostMessag
       return typeof value.message === 'string';
     case 'request-close':
       return true;
+    case 'request-trip':
+      return typeof value.tripId === 'string' && value.tripId.length > 0;
+    case 'photo-location':
+      return (
+        typeof value.photoId === 'string' &&
+        value.photoId.length > 0 &&
+        typeof value.lat === 'number' &&
+        Number.isFinite(value.lat) &&
+        typeof value.lng === 'number' &&
+        Number.isFinite(value.lng) &&
+        (value.source === 'user' || value.source === 'exif')
+      );
     default:
       return false;
   }

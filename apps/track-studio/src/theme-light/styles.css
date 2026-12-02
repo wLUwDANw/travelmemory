@@ -279,6 +279,9 @@
   max-width: 860px;
   margin: 0 auto;
   padding: 40px 20px 96px;
+  /* 与深色完成页同一处修正：内容比视口高时要能滚，不能被根容器裁掉 */
+  max-height: 100vh;
+  overflow-y: auto;
 }
 
 .theme-light .panel-head {

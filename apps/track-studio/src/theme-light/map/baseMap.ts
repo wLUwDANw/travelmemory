@@ -13,6 +13,8 @@
 
 import { invMercX, invMercY, mercX, mercY } from '@travelmemory/geo';
 import { analyticProjection, TILE_SIZE, type Projection } from '@travelmemory/trail';
+
+import { fitView } from '../../editor/canvasGeometry';
 import { loadAmap as loadAmapWithPolicy } from '@travelmemory/amap-loader';
 
 export type MapKind = 'amap' | 'fallback';
@@ -46,10 +48,11 @@ interface AMapMapInstance {
   setZoom(zoom: number, immediately?: boolean): void;
   lngLatToContainer(position: AMapLngLat | [number, number]): AMapPixel;
   containerToLngLat(pixel: AMapPixel): AMapLngLat;
-  on(event: 'click', handler: (event: AMapClickEvent) => void): void;
-  on(event: 'complete', handler: () => void): void;
-  on(event: 'moveend', handler: () => void): void;
-  on(event: 'zoomchange', handler: () => void): void;
+  on(event: 'click' | 'rightclick', handler: (event: AMapClickEvent) => void): void;
+  on(
+    event: 'complete' | 'moveend' | 'zoomchange' | 'move' | 'mapmove' | 'resize',
+    handler: () => void,
+  ): void;
   setStatus(status: Record<string, unknown>): void;
   destroy(): void;
 }
@@ -137,12 +140,33 @@ export function loadAmap(): Promise<AMapNamespace | null> {
 
 /* ── 控制器 ──────────────────────────────────────────────────── */
 
-export type ClickHandler = (lng: number, lat: number) => void;
+export type ClickHandler = (
+  lng: number,
+  lat: number,
+  at: { x: number; y: number },
+) => void;
 
 export interface MapController {
   readonly kind: MapKind;
   /** 高德返回 GCJ-02，降级底图直接用 WGS84 */
   readonly coordinateSystem: CoordinateSystem;
+  /** 平面坐标 → 容器内像素（阶段 22.1：画布用它放标记，不再自己算投影）。 */
+  project(lng: number, lat: number): { x: number; y: number };
+  /** 容器内像素 → 平面坐标（`project` 的逆）。 */
+  unproject(x: number, y: number): { lng: number; lat: number };
+  getView(): { lng: number; lat: number; zoom: number };
+  /** 把一组（本平面的）点装进视野。空数组什么都不做。 */
+  fit(
+    points: ReadonlyArray<{ lng: number; lat: number }>,
+    options?: { padding?: number; maxZoom?: number; minZoom?: number },
+  ): void;
+  /** 右键（移动端长按由 UI 合成）。 */
+  onContextMenu(handler: (lng: number, lat: number, at: { x: number; y: number }) => void): void;
+  /**
+   * 注册视图变化回调。与构造参数 `onViewChange` 并存：
+   * 播放页用构造参数（相机驱动），画布编辑用注册式（组件重建时不会拿到旧闭包）。
+   */
+  onViewChange(handler: (view: MapView) => void): void;
   /** 取出当前缩放对应的解析投影（与中心无关，只需调用一次） */
   calibrate(width: number, height: number, fallbackZoom: number): Projection;
   setCenter(lng: number, lat: number): void;
@@ -268,21 +292,45 @@ function createAmapController(
   };
   applyInteractive();
 
-  // 交互模式下用户会自己拖动 / 缩放，控制器里的相机状态必须跟着走，
-  // 否则 calibrate() 还按旧中心投影，任何叠加层都会整体错位。
-  // moveend 在我们每帧 setCenter 时也会触发，所以必须先判 interactive。
-  map.on('moveend', () => {
+  /** 后注册的视图订阅者（画布用）。与构造参数并存，见接口注释。 */
+  const viewHandlers: Array<(view: MapView) => void> = [];
+
+  /**
+   * 从地图读回相机并发通知。
+   *
+   * **拖动过程中也要调**（挂在 `move` / `mapmove` / `zoomchange` 上，不只 `moveend`）：
+   * 叠在地图上的是 DOM 标记与 SVG 连线，它们只认这个回调。只在松手时通知，
+   * 拖动全程它们都钉在原来的屏幕位置 —— 这正是用户报的"地图走了、轨迹留在原地"。
+   *
+   * `getCenter()` 在带动画时读到的是中间值；本项目 `animateEnable: false`，
+   * 且用户拖动时相机就是真实位置，所以这里可以放心读。
+   */
+  const syncFromMap = (): void => {
     if (!interactive) return;
     const current = map.getCenter();
     centerLng = current.lng;
     centerLat = current.lat;
     zoomLevel = map.getZoom();
-    options.onViewChange?.({ lng: centerLng, lat: centerLat, zoom: zoomLevel, userInitiated: true });
-  });
-  map.on('zoomchange', () => {
-    if (!interactive) return;
-    zoomLevel = map.getZoom();
-  });
+    const view: MapView = {
+      lng: centerLng,
+      lat: centerLat,
+      zoom: zoomLevel,
+      userInitiated: true,
+    };
+    options.onViewChange?.(view);
+    for (const handler of viewHandlers) handler(view);
+  };
+
+  // 交互模式下用户会自己拖动 / 缩放，控制器里的相机状态必须跟着走，
+  // 否则 calibrate() 还按旧中心投影，任何叠加层都会整体错位。
+  // `move` / `mapmove` 是连续事件（不同版本里名字不同，两个都挂），
+  // `moveend` 兜住"最后一帧没触发 move"的情况。
+  map.on('move', syncFromMap);
+  map.on('mapmove', syncFromMap);
+  map.on('zoomchange', syncFromMap);
+  map.on('moveend', syncFromMap);
+  // 窗口尺寸变化后容器像素与投影都变了，叠加层必须重排
+  map.on('resize', syncFromMap);
 
   return {
     kind: 'amap',
@@ -309,8 +357,45 @@ function createAmapController(
     },
     onClick(handler: ClickHandler): void {
       map.on('click', (event) => {
-        handler(event.lnglat.lng, event.lnglat.lat);
+        const at = map.lngLatToContainer(event.lnglat);
+        handler(event.lnglat.lng, event.lnglat.lat, { x: at.x, y: at.y });
       });
+    },
+    onContextMenu(handler: ClickHandler): void {
+      map.on('rightclick', (event) => {
+        const at = map.lngLatToContainer(event.lnglat);
+        handler(event.lnglat.lng, event.lnglat.lat, { x: at.x, y: at.y });
+      });
+    },
+    onViewChange(handler: (view: MapView) => void): void {
+      viewHandlers.push(handler);
+    },
+    project(lng: number, lat: number): { x: number; y: number } {
+      // `lngLatToContainer` 是**唯一**可信的换算：自己按墨卡托算会差几十米，
+      // 因为瓦片由对方排布（缩放取整、容器偏移都可能与我们不同）。
+      const pixel = map.lngLatToContainer([lng, lat]);
+      return { x: pixel.x, y: pixel.y };
+    },
+    unproject(x: number, y: number): { lng: number; lat: number } {
+      const position = map.containerToLngLat({ x, y });
+      return { lng: position.lng, lat: position.lat };
+    },
+    getView(): { lng: number; lat: number; zoom: number } {
+      return { lng: centerLng, lat: centerLat, zoom: zoomLevel };
+    },
+    fit(points, fitOptions): void {
+      if (points.length === 0) return;
+      const next = fitView(
+        points,
+        { width: Math.max(1, width), height: Math.max(1, height) },
+        fitOptions,
+      );
+      centerLng = next.center.lng;
+      centerLat = next.center.lat;
+      zoomLevel = next.zoom;
+      // immediately = true：不要一段过渡动画，否则 fit 之后的第一帧标记会与底图错开
+      map.setZoom(next.zoom, true);
+      map.setCenter([next.center.lng, next.center.lat], true);
     },
     whenReady(): Promise<void> {
       return readyPromise;
@@ -338,6 +423,8 @@ function createFallbackController(container: HTMLElement, options: BaseMapOption
   let zoom = options.zoom;
   let interactive = options.interactive;
   let clickHandler: ClickHandler | null = null;
+  let contextHandler: ClickHandler | null = null;
+  const viewHandlers: Array<(view: MapView) => void> = [];
   let width = 0;
   let height = 0;
   let dragging = false;
@@ -403,13 +490,8 @@ function createFallbackController(container: HTMLElement, options: BaseMapOption
     }
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(14,123,181,0.35)';
-    ctx.beginPath();
-    ctx.moveTo(width / 2 - 7, height / 2);
-    ctx.lineTo(width / 2 + 7, height / 2);
-    ctx.moveTo(width / 2, height / 2 - 7);
-    ctx.lineTo(width / 2, height / 2 + 7);
-    ctx.stroke();
+    // 阶段 22.1：不再画中心十字（与 `src/map/gridMap.ts` 同一处修正）。
+    // 它是纯装饰，用户会以为是准星。
 
     ctx.font = '10px ui-monospace, "SF Mono", Menlo, monospace';
     ctx.fillStyle = 'rgba(91,107,127,0.75)';
@@ -433,7 +515,9 @@ function createFallbackController(container: HTMLElement, options: BaseMapOption
       paint();
       if (viewChangePending) {
         viewChangePending = false;
-        options.onViewChange?.({ lng: centerLng, lat: centerLat, zoom, userInitiated: true });
+        const view: MapView = { lng: centerLng, lat: centerLat, zoom, userInitiated: true };
+        options.onViewChange?.(view);
+        for (const handler of viewHandlers) handler(view);
       }
     });
   };
@@ -462,7 +546,11 @@ function createFallbackController(container: HTMLElement, options: BaseMapOption
     moved = false;
     lastX = event.clientX;
     lastY = event.clientY;
-    canvas.setPointerCapture(event.pointerId);
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // jsdom / 老浏览器没有指针捕获：拖动不依赖它（只是手指滑出画布时会断）
+    }
   };
 
   const onPointerMove = (event: PointerEvent): void => {
@@ -475,7 +563,8 @@ function createFallbackController(container: HTMLElement, options: BaseMapOption
     const proj = projectionOf();
     centerLng = invMercX(mercX(centerLng) - dx / proj.scaleX);
     centerLat = invMercY(mercY(centerLat) - dy / proj.scaleY);
-    schedule();
+    // 每一帧都通知（与格网同一处修正）：只在松手时通知会让标记"留在原地"
+    queueViewChange();
   };
 
   const onPointerUp = (event: PointerEvent): void => {
@@ -492,7 +581,20 @@ function createFallbackController(container: HTMLElement, options: BaseMapOption
     }
     if (!clickHandler) return;
     const point = toLngLat(event.clientX, event.clientY);
-    clickHandler(point.lng, point.lat);
+    clickHandler(point.lng, point.lat, toLocal(event.clientX, event.clientY));
+  };
+
+  const toLocal = (clientX: number, clientY: number): { x: number; y: number } => {
+    const rect = container.getBoundingClientRect();
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  };
+
+  const onContextMenu = (event: MouseEvent): void => {
+    if (!interactive) return;
+    event.preventDefault();
+    if (!contextHandler) return;
+    const point = toLngLat(event.clientX, event.clientY);
+    contextHandler(point.lng, point.lat, toLocal(event.clientX, event.clientY));
   };
 
   const onWheel = (event: WheelEvent): void => {
@@ -506,6 +608,7 @@ function createFallbackController(container: HTMLElement, options: BaseMapOption
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('contextmenu', onContextMenu);
     canvas.addEventListener('wheel', onWheel, { passive: false });
     measure();
     window.addEventListener('resize', measure);
@@ -539,6 +642,41 @@ function createFallbackController(container: HTMLElement, options: BaseMapOption
     onClick(handler: ClickHandler): void {
       clickHandler = handler;
     },
+    onContextMenu(handler: ClickHandler): void {
+      contextHandler = handler;
+    },
+    onViewChange(handler: (view: MapView) => void): void {
+      viewHandlers.push(handler);
+    },
+    project(lng: number, lat: number): { x: number; y: number } {
+      const proj = projectionOf();
+      return {
+        x: proj.ox + (mercX(lng) - proj.cx) * proj.scaleX,
+        y: proj.oy + (mercY(lat) - proj.cy) * proj.scaleY,
+      };
+    },
+    unproject(x: number, y: number): { lng: number; lat: number } {
+      const proj = projectionOf();
+      return {
+        lng: invMercX(proj.cx + (x - proj.ox) / proj.scaleX),
+        lat: invMercY(proj.cy + (y - proj.oy) / proj.scaleY),
+      };
+    },
+    getView(): { lng: number; lat: number; zoom: number } {
+      return { lng: centerLng, lat: centerLat, zoom };
+    },
+    fit(points, fitOptions): void {
+      if (points.length === 0) return;
+      const next = fitView(
+        points,
+        { width: Math.max(1, width), height: Math.max(1, height) },
+        fitOptions,
+      );
+      centerLng = next.center.lng;
+      centerLat = next.center.lat;
+      zoom = next.zoom;
+      queueViewChange();
+    },
     destroy(): void {
       if (frame !== 0) window.cancelAnimationFrame(frame);
       window.removeEventListener('resize', measure);
@@ -546,6 +684,7 @@ function createFallbackController(container: HTMLElement, options: BaseMapOption
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointermove', onPointerMove);
         canvas.removeEventListener('pointerup', onPointerUp);
+        canvas.removeEventListener('contextmenu', onContextMenu);
         canvas.removeEventListener('wheel', onWheel);
         if (canvas.parentElement === container) container.removeChild(canvas);
       }

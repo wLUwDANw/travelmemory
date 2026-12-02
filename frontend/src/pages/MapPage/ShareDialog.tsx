@@ -18,7 +18,6 @@
 import { useEffect } from 'react';
 import { SharePage } from '../../pages/SharePage';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../components/ui/dialog';
-import { ScrollArea } from '../../components/ui/scroll-area';
 import type { TripView } from '../../services/api/trips';
 import type { UnpackedPlace } from '../../types/share';
 
@@ -50,7 +49,10 @@ export function ShareDialog({ open, onOpenChange, trips, onViewOnMap, section }:
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col gap-0 p-0">
+      {/* `overflow-hidden` + 内层 `overflow-y-auto`：让**内容区**滚，标题常驻。
+          之前用的是 Radix ScrollArea —— 它的滚动条是 overlay（不悬停不显示），
+          用户看到的是"没有滑条、也拖不动"，于是以为下面没内容了。 */}
+      <DialogContent className="flex max-h-[85dvh] max-w-2xl flex-col gap-0 overflow-hidden p-0">
         <DialogHeader className="border-b px-6 py-4">
           <DialogTitle>信物分享</DialogTitle>
           <DialogDescription>
@@ -58,9 +60,9 @@ export function ShareDialog({ open, onOpenChange, trips, onViewOnMap, section }:
           </DialogDescription>
         </DialogHeader>
 
-        <ScrollArea className="min-h-0 flex-1 px-6 py-4">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4">
           <SharePage trips={trips} onViewOnMap={onViewOnMap} />
-        </ScrollArea>
+        </div>
       </DialogContent>
     </Dialog>
   );

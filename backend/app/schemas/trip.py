@@ -94,6 +94,12 @@ class PhotoListItem(BaseModel):
 
     id: str = Field(description="Photo 主键（UUID 字符串）")
     hash: str = Field(description="内容指纹 sha256 hex")
+    #: 设备/平台：web / android / ios / **demo**（阶段 22.1）。
+    #
+    # 为什么必须放出来：`demo` 是 `make seed-photos` 合成的元数据行，从来没有缩略图。
+    # 照片库不过滤它，用户看到的就是一排空白方块，还以为是导入失败。
+    # 这是**唯一的演示标记** —— `asset_id` 前缀与 `hash` 都不可靠。
+    platform: str = Field(default="web", description="设备/平台：web / android / ios / demo")
     taken_at: str | None = Field(default=None, description="拍摄时刻（UTC，ISO 8601）")
     taken_at_local: str | None = Field(
         default=None, description="拍摄地当地墙钟时间（ISO 8601，无时区）"

@@ -76,6 +76,7 @@ import {
   type HistoryState,
 } from '../core/editorHistory';
 import { CanvasEditor } from '../editor/CanvasEditor';
+import { gridMapFactory } from '../map/editorMap';
 import { ListEditor } from '../editor/ListEditor';
 import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
 import { demoPhotosForExport, journeyFileJson, signJourneyFile } from './exportJourney';
@@ -93,7 +94,7 @@ import {
 import { SourcePicker, type SourceGroup } from '../editor/SourcePicker';
 import { PhotoTray, trayPhotos } from '../editor/PhotoTray';
 import { FloatingDrawer } from '../ui/floating/Floating';
-import { setPhotoLocation } from '../core/editorModel';
+import { appendPhotos, setPhotoLocation } from '../core/editorModel';
 import { createGridMap, type GridMapController } from '../map/gridMap';
 import { DonePanel } from './ui/DonePanel';
 import { Hud, type HudHandle } from './ui/Hud';
@@ -577,9 +578,6 @@ declare global {
   }
 }
 
-/** 默认演示案例：进来就有东西可看，不用先点"用演示轨迹开始"（阶段 22）。 */
-const DEFAULT_DEMO_ID = 'jiangnan-watertown';
-
 function DarkApp(): JSX.Element {
   /**
    * 阶段 22：**没有 landing 了**。
@@ -588,10 +586,21 @@ function DarkApp(): JSX.Element {
    * 一张有站点有轨迹的地图，而不是一个"开始"按钮。换来源是左上角的一块浮层。
    */
   const [mode, setMode] = useState<Mode>('edit');
-  /** 演示线（`Photo[]` 自带坐标，不需要补点）。 */
-  const [demoTrip, setDemoTrip] = useState<(typeof DEMO_TRIPS)[number] | null>(
-    () => DEMO_TRIPS.find((trip) => trip.id === DEFAULT_DEMO_ID) ?? DEMO_TRIPS[0] ?? null,
-  );
+  /**
+   * 演示线（`Photo[]` 自带坐标，不需要补点）。
+   *
+   * 阶段 22.1：**初始为 null**。用户的原话是"一进去应该是空白地图；我选择之后
+   * 才有演示轨迹"。默认塞一份演示数据会让人以为"这是我的照片"。
+   */
+  const [demoTrip, setDemoTrip] = useState<(typeof DEMO_TRIPS)[number] | null>(null);
+  /** 当前来源的显示名（null = 还没选）。 */
+  const [sourceName, setSourceName] = useState<string | null>(null);
+  /** 递增即"把视野装进全部站点"。 */
+  const [fitSignal, setFitSignal] = useState(0);
+  /** 一行临时提示，几秒后自动消失。 */
+  const [toastText, setToastText] = useState<string | null>(null);
+  /** 刚刚导入的照片 id（托盘里置顶并标"刚刚导入"）。 */
+  const [justImported, setJustImported] = useState<string[]>([]);
   /** 从系统相册导入的照片（内存态，关页即丢）。 */
   const [photos, setPhotos] = useState<SystemPhoto[]>([]);
   /**
@@ -614,8 +623,8 @@ function DarkApp(): JSX.Element {
    * 两个编辑器都只是它的受控视图，所以"改一边另一边立刻变"不需要额外的同步代码。
    */
   const [draftHistory, setDraftHistory] = useState<HistoryState<EditableJourney>>(() =>
-    // 进入即有内容：默认演示案例折成草稿（与"换成我自己的照片"走同一条链路）
-    createHistory(demoToDraft(DEFAULT_DEMO_ID) ?? createEmptyDraft()),
+    // 阶段 22.1：**进来是空白地图**，不预置演示数据（用户明确要求）
+    createHistory(createEmptyDraft()),
   );
   /** 是否已经进入过编辑：决定播放时用草稿还是老的 photos 路径。 */
   const [draftActive, setDraftActive] = useState(true);
@@ -635,6 +644,13 @@ function DarkApp(): JSX.Element {
   const [sourceOpen, setSourceOpen] = useState(false);
   /** 正在等"点地图定位置"的那张照片。 */
   const [placingPhotoId, setPlacingPhotoId] = useState<string | null>(null);
+  /**
+   * 右键"在此处补坐标"记下的落点：等用户在托盘里挑一张照片。
+   *
+   * 与 `placingPhotoId` 是两个方向：那个是"先选照片、再点地图"，
+   * 这个是"先点地图、再选照片"。两种顺序用户都会用，不能只支持半边。
+   */
+  const [pendingPlaceAt, setPendingPlaceAt] = useState<{ lat: number; lng: number } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -648,6 +664,13 @@ function DarkApp(): JSX.Element {
       })),
     [],
   );
+
+  /* 临时提示：3.5 秒后自己消失（不留一个永远挂着的横幅） */
+  useEffect(() => {
+    if (!toastText) return;
+    const timer = window.setTimeout(() => setToastText(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [toastText]);
 
   /* ── 视频 Blob → objectURL（卸载/更换时 revoke，避免泄漏） ───── */
   useEffect(() => {
@@ -736,7 +759,17 @@ function DarkApp(): JSX.Element {
       );
       if (picked.length === 0) return;
       setDemoTrip(null);
+      setSourceName('我导入的照片');
       setPhotos((prev) => [...prev, ...picked]);
+      // **必须折进草稿**：阶段 22 这里只写了 `photos` 状态，而编辑器读的是草稿 ——
+      // 于是"导入成功但地图上什么都没有"（用户报的"独立端口添加图片之后找不到"）。
+      setDraftHistory((state) => commit(state, appendPhotos(state.present, picked)));
+      setDraftActive(true);
+      setJustImported(picked.map((photo) => photo.id));
+      setToastText(`已导入 ${picked.length} 张照片，已在照片托盘中显示`);
+      // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
+      setNav((state) => pushFrame(state, 'photo-tray'));
+      setFitSignal((n) => n + 1);
       setMode('edit');
     } catch {
       setError('读取照片失败。请重试，或换一个浏览器。');
@@ -775,6 +808,7 @@ function DarkApp(): JSX.Element {
     if (!next) return;
     const trip = DEMO_TRIPS.find((item) => item.id === id) ?? null;
     setDemoTrip(trip);
+    setSourceName(trip ? trip.title : '演示案例');
     setPhotos([]);
     // 演示线自带坐标、不吃 `transports`（段是按演示照片顺序画的），
     // 但清空一下更安全：上一轮的键会当成"某张照片的模式"留在内存里。
@@ -786,6 +820,9 @@ function DarkApp(): JSX.Element {
     // 换来源等于回到工作台根层（原来的抽屉/面板都不再属于新数据）
     setNav(createNav());
     setPlacingPhotoId(null);
+    setJustImported([]);
+    // 选完来源把视野装进这趟行程（用户要求"窗口正好能把轨迹全部罩住"）
+    setFitSignal((n) => n + 1);
     setMode('edit');
   }, []);
 
@@ -1064,6 +1101,7 @@ function DarkApp(): JSX.Element {
      */
     const closeLayer = (target: 'list' | 'photo-tray'): void => {
       setNav((state) => dropLayer(state, target));
+      if (target === 'photo-tray') setPendingPlaceAt(null);
     };
     const closeList = (): void => closeLayer('list');
     const closeTray = (): void => closeLayer('photo-tray');
@@ -1089,8 +1127,10 @@ function DarkApp(): JSX.Element {
         closeTop();
         return;
       }
+      // 栈空 = 已经在工作台根层。独立版没有上层，这里只收起临时状态 ——
+      // **不能**偷偷加载演示数据：用户明确要求"我选择之后才有演示轨迹"。
       setPlacingPhotoId(null);
-      handleSelectDemo(DEFAULT_DEMO_ID);
+      setToastText(null);
     };
 
     const goPlay = (): void => setMode('play');
@@ -1150,9 +1190,22 @@ function DarkApp(): JSX.Element {
           onPlacePhoto={handlePlacePhoto}
           onCancelPlacing={() => setPlacingPhotoId(null)}
           onAddPhotos={handlePickFiles}
+          mapFactory={gridMapFactory}
+          fitSignal={fitSignal}
+          toast={toastText}
+          textDrafts={nav.textDrafts}
+          onTextDraftChange={(key, value) => setNav((state) => setTextDraft(state, key, value))}
+          onPlacePhotoAt={(photoId, lat, lng) =>
+            applyDraft(setPhotoLocation(draft, photoId, lat, lng))
+          }
+          onPickPhotoAt={(lat, lng) => {
+            // "在此处补坐标"：记住这个点，打开托盘让用户挑一张照片
+            setPendingPlaceAt({ lat, lng });
+            openLayer('photo-tray');
+          }}
           sourceSlot={
             <SourcePicker
-              currentLabel={demoTrip ? demoTrip.title : '我自己的照片'}
+              currentLabel={sourceName ?? '选择行程 / 演示 / 新建'}
               groups={sourceGroups}
               open={sourceOpen}
               onOpenChange={setSourceOpen}
@@ -1176,6 +1229,10 @@ function DarkApp(): JSX.Element {
                   <ListEditor
                     variant="drawer"
                     draft={draft}
+                    textDrafts={nav.textDrafts}
+                    onTextDraftChange={(key, value) =>
+                      setNav((state) => setTextDraft(state, key, value))
+                    }
                     onChange={applyDraft}
                     onPlay={goPlay}
                     onBack={closeTop}
@@ -1197,10 +1254,24 @@ function DarkApp(): JSX.Element {
                     draft={draft}
                     selectedPhotoId={nav.selectedPhotoId}
                     placingPhotoId={placingPhotoId}
+                    highlightIds={justImported}
+                    pickAtActive={pendingPlaceAt !== null}
+                    onPickAt={(photoId) => {
+                      if (pendingPlaceAt) {
+                        applyDraft(
+                          setPhotoLocation(draft, photoId, pendingPlaceAt.lat, pendingPlaceAt.lng),
+                        );
+                        setNav((state) => setSelectedPhoto(state, photoId));
+                      }
+                      setPendingPlaceAt(null);
+                    }}
                     onSelect={(photoId) =>
                       setNav((state) => setSelectedPhoto(state, photoId))
                     }
-                    onLocate={(photoId) => setPlacingPhotoId(photoId)}
+                    onLocate={(photoId) => {
+                      setPendingPlaceAt(null);
+                      setPlacingPhotoId(photoId);
+                    }}
                     onAddPhotos={handlePickFiles}
                   />
                 </FloatingDrawer>

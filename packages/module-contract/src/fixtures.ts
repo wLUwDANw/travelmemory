@@ -5,7 +5,12 @@
  */
 
 import type { BridgePhoto } from './photos';
-import { PROTOCOL_VERSION, type ChildToHostMessage, type HostToChildMessage } from './protocol';
+import {
+  PROTOCOL_VERSION,
+  type BridgeTripSummary,
+  type ChildToHostMessage,
+  type HostToChildMessage,
+} from './protocol';
 
 const bytes = (): ArrayBuffer => new Uint8Array([0xff, 0xd8, 0xff, 0xd9]).buffer;
 
@@ -18,6 +23,29 @@ export const PHOTO_FIXTURE: BridgePhoto = {
   takenAt: '2026-10-01T02:00:00Z',
   lat: 34.5636,
   lng: 112.4699,
+};
+
+/** 一张**演示**照片：程序化生成，没有原图，也不该进用户照片库。 */
+export const DEMO_PHOTO_FIXTURE: BridgePhoto = {
+  id: 'demo_jiangnan_0_0',
+  bytes: bytes(),
+  name: '上海外滩.jpg',
+  thumbnailDataUrl: 'data:image/jpeg;base64,/9j/2Q==',
+  takenAt: '2026-10-02T08:00:00Z',
+  lat: 31.24,
+  lng: 121.49,
+  sourceKind: 'demo',
+  hiddenInLibrary: true,
+};
+
+/** 行程摘要样本（阶段 22.1）。 */
+export const TRIP_SUMMARY_FIXTURE: BridgeTripSummary = {
+  id: 't_fixture_1',
+  title: '洛阳两日',
+  photoCount: 12,
+  coverDateStart: '2026-10-01',
+  coverDateEnd: '2026-10-02',
+  mappedPhotoCount: 9,
 };
 
 /** 身份样本。**不是真种子**：只是一串长度合规的十六进制，用来验证字段搬运。 */
@@ -33,11 +61,17 @@ export const HOST_TO_CHILD_FIXTURES: readonly HostToChildMessage[] = [
     payload: {
       identity: { ...IDENTITY_FIXTURE },
       photos: [PHOTO_FIXTURE],
-      trips: [],
+      trips: [TRIP_SUMMARY_FIXTURE],
+      activeTripId: TRIP_SUMMARY_FIXTURE.id,
     },
   },
   {
     type: 'photos-update',
+    photos: [PHOTO_FIXTURE],
+  },
+  {
+    type: 'trip-photos',
+    tripId: TRIP_SUMMARY_FIXTURE.id,
     photos: [PHOTO_FIXTURE],
   },
 ];
@@ -67,6 +101,8 @@ export const REQUEST_CLOSE_FIXTURE = { type: 'request-close' } as const;
 export const CHILD_TO_HOST_FIXTURES: readonly ChildToHostMessage[] = [
   { type: 'ready' },
   { type: 'request-close' },
+  { type: 'request-trip', tripId: TRIP_SUMMARY_FIXTURE.id },
+  { type: 'photo-location', photoId: 'p_fixture_1', lat: 34.56, lng: 112.46, source: 'user' },
   { type: 'error', message: '握手超时' },
   { type: 'import-to-main', journey: { version: 'journey-2026.1', days: [] } },
   {

@@ -132,6 +132,7 @@ function photoListItem(id: string): PhotoListItem {
   return {
     id,
     hash: `hash-${id}`,
+    platform: 'web',
     takenAt: null,
     takenAtLocal: null,
     tzName: null,

@@ -7,11 +7,13 @@ import { describe, expect, it } from 'vitest';
 
 import type { PhotoListItem } from '../../services/api/photos';
 import type { TripView } from '../../services/api/trips';
-import { selectBridgePhotos } from './selectPhotos';
+import { userLibrary } from '../../services/api/photos';
+import { selectBridgePhotos, toTripSummary } from './selectPhotos';
 
 function photo(id: string): PhotoListItem {
   return {
     id,
+    platform: 'web',
     hash: `hash-${id}`,
     takenAt: `2026-04-18T0${id.length}:00:00.000Z`,
     takenAtLocal: `2026-04-18 0${id.length}:00`,
@@ -92,5 +94,40 @@ describe('selectBridgePhotos', () => {
   it('空照片库 / 空行程 → 空数组', () => {
     expect(selectBridgePhotos('track', undefined, [])).toEqual([]);
     expect(selectBridgePhotos('share', trip([]), [])).toEqual([]);
+  });
+});
+
+describe('演示占位照片隔离（阶段 22.1）', () => {
+  it('platform=demo 的行不进照片库，也不传给小应用', () => {
+    const seeded = { ...photo('seed'), platform: 'demo' };
+    const mine = photo('mine');
+    const library = [seeded, mine];
+
+    // 用户照片库只剩自己导入的那张（用户原话："我照片库里应该就是我导入的图片"）
+    expect(userLibrary(library).map((item) => item.id)).toEqual(['mine']);
+    // 传给小应用的也不能带演示行：它们没有缩略图，传过去只会被丢弃
+    expect(selectBridgePhotos('track', undefined, library).map((item) => item.id)).toEqual(['mine']);
+  });
+
+  it('老后端不返回 platform 时按用户照片处理（宁可多显示，也不误藏）', () => {
+    const legacy = { ...photo('legacy'), platform: 'web' };
+    expect(userLibrary([legacy])).toHaveLength(1);
+  });
+});
+
+describe('行程摘要（协议 4）', () => {
+  it('张数、有坐标张数、日期范围都从行程与照片库里算出来', () => {
+    const library = [photo('a'), photo('b')];
+    const view = trip(['a', 'b']);
+    // 只有第一项有坐标：mapped 应该只数到 1
+    view.items[0] = { ...view.items[0], lat: 34.6, lng: 112.4 };
+
+    const summary = toTripSummary(view, library);
+    expect(summary.id).toBe('trip-1');
+    expect(summary.title).toBe('洛阳两日');
+    expect(summary.photoCount).toBe(2);
+    expect(summary.mappedPhotoCount).toBe(1);
+    expect(summary.coverDateStart).toBe('2026-04-18');
+    expect(summary.coverDateEnd).toBe('2026-04-18');
   });
 });

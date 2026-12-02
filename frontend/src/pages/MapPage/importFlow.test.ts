@@ -114,6 +114,8 @@ function photo(overrides: Partial<PhotoListItem> = {}): PhotoListItem {
     caption: null,
     createdAt: '2026-10-01T02:00:00Z',
     ...overrides,
+    // Partial 展开会让必填字段变 `T | undefined`，这里把 platform 收回来
+    platform: overrides.platform ?? 'web',
   };
 }
 

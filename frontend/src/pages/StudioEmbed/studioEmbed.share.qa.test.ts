@@ -68,6 +68,8 @@ function photo(id: string, overrides: Partial<PhotoListItem> = {}): PhotoListIte
     caption: `照片 ${id}`,
     createdAt: '2026-10-02T00:00:00Z',
     ...overrides,
+    // Partial 展开会让必填字段变 `T | undefined`，这里把 platform 收回来
+    platform: overrides.platform ?? 'web',
   };
 }
 

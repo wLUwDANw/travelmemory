@@ -53,7 +53,7 @@ import { toBase64 } from '../../utils/base64';
 import { THUMB_MAX_EDGE } from '../MapPage/photoImport';
 import { loadOrCreateIdentity } from '../SharePage/identity';
 import { resolveModuleHost } from './moduleHost';
-import { selectBridgePhotos } from './selectPhotos';
+import { selectBridgePhotos, toTripSummary } from './selectPhotos';
 import './StudioEmbed.css';
 
 /** 握手超时。5 秒足够 dev server 冷启动响应，又不至于让"没开小应用"的用户干等。 */
@@ -77,6 +77,23 @@ export interface StudioEmbedProps {
   trip?: TripView;
   /** `track` 模式传主应用照片库；`share` 模式会自动过滤成该行程的照片。 */
   photos: readonly PhotoListItem[];
+  /**
+   * 全部行程（`track` 模式用）：`init` 只传它们的**摘要**，用户点开哪一趟
+   * 才用 `request-trip` 取哪一趟的照片（协议 4）。
+   */
+  trips?: readonly TripView[];
+  /**
+   * 小应用回传照片坐标（拖动照片钉 / 点地图补坐标）。
+   *
+   * 由上层落库并刷新照片库 —— 嵌入层不直接调 API：它不该知道自己被谁嵌入，
+   * 也不该替宿主决定"要不要写库"。
+   */
+  onPhotoLocation?: (update: {
+    photoId: string;
+    lat: number;
+    lng: number;
+    source: 'user' | 'exif';
+  }) => void | Promise<void>;
   /** 导回成功后让上层刷新（会重拉行程列表并重画地图）。 */
   onTripsChanged?: () => void | Promise<void>;
 }
@@ -92,7 +109,9 @@ export function StudioEmbed({
   mode,
   trip,
   photos,
+  trips,
   onTripsChanged,
+  onPhotoLocation,
 }: StudioEmbedProps) {
   /**
    * iframe 元素本身放进 state（callback ref），**"它出现了"才是建桥的信号**。
@@ -108,8 +127,8 @@ export function StudioEmbed({
    */
   const [iframeEl, setIframeEl] = useState<HTMLIFrameElement | null>(null);
   /** 最新 props 的快照：给一次性创建的桥回调读取（见文件头"依赖顺序"）。 */
-  const latest = useRef({ mode, trip, photos, onTripsChanged, onClose });
-  latest.current = { mode, trip, photos, onTripsChanged, onClose };
+  const latest = useRef({ mode, trip, photos, trips, onTripsChanged, onClose, onPhotoLocation });
+  latest.current = { mode, trip, photos, trips, onTripsChanged, onClose, onPhotoLocation };
   /** iframe 是否触发过 `load`。**只用于超时文案**：区分"服务器没起"与"起来了但不回应"。 */
   const loadedRef = useRef(false);
   /** 当前握手计时器的清理函数：计时器活在 effect 内，桥回调（onReady/onError）需要停它。 */
@@ -151,7 +170,60 @@ export function StudioEmbed({
     loadedRef.current = false;
   }, [open, mode]);
 
-  /** 收到 `ready` 时组装注入载荷：身份（两个键名都发）+ 缩略图 + 行程。 */
+  /**
+   * 一批「照片库行」→ 桥照片（读本机缩略图 + 编码）。
+   *
+   * 抽成函数是因为它现在有**两个**调用点：`init` 与 `request-trip`。
+   * 两份实现迟早会分叉出"这里传得过去、那里传不过去"的 bug。
+   */
+  const toBridgePhotos = useCallback(
+    async (picked: readonly PhotoListItem[]): Promise<{ photos: BridgePhoto[]; missing: number }> => {
+      const native = resolveNativeBridge();
+      const out: BridgePhoto[] = [];
+      let missing = 0;
+
+      for (const photo of picked) {
+        let bytes: ArrayBuffer | null = null;
+        try {
+          // 唯一路径：本机缩略图缓存（原图在后端资产里，主应用本机只有这张）
+          bytes = await native.thumbs.get(photo.id, THUMB_MAX_EDGE);
+        } catch {
+          bytes = null;
+        }
+        // 0 字节的 buffer 也当"没有"：小应用那边只会把它当坏图丢掉，白白占一次 transfer
+        if (!bytes || bytes.byteLength === 0) {
+          missing += 1;
+          continue;
+        }
+
+        // **先复制一份再交出去**：`thumbs.get()` 在内存实现（隐私模式 / IndexedDB 不可用）
+        // 下返回的是缓存里的**同一个** ArrayBuffer 实例，而 transfer 会把它 detach ——
+        // 结果是照片库列表里的缩略图立刻变成 0 字节，且没有任何报错。
+        // 一张缩略图十几 KB，复制一遍远便宜于这种幽灵 bug。
+        const owned = bytes.slice(0);
+
+        // 小应用用 `name` 推断"地点名"（`placeNameFromFileName`），所以给个可读的名字
+        const label = photo.caption?.trim() || photo.takenAtLocal?.trim() || photo.id;
+        const payloadPhoto: BridgePhoto = {
+          id: photo.id,
+          bytes: owned,
+          name: `${label}.jpg`,
+          thumbnailDataUrl: `data:image/jpeg;base64,${toBase64(new Uint8Array(owned))}`,
+          // 主应用这边全是用户真实导入的照片；显式标上，避免子应用按"没有标记 = 演示"处理
+          sourceKind: 'user',
+        };
+        const takenAt = photo.takenAt ?? photo.takenAtLocal;
+        if (takenAt) payloadPhoto.takenAt = takenAt;
+        if (typeof photo.lat === 'number') payloadPhoto.lat = photo.lat;
+        if (typeof photo.lng === 'number') payloadPhoto.lng = photo.lng;
+        out.push(payloadPhoto);
+      }
+      return { photos: out, missing };
+    },
+    [],
+  );
+
+  /** 收到 `ready` 时组装注入载荷：身份 + 缩略图 + 行程摘要。 */
   const buildInitPayload = useCallback(async (): Promise<BridgeInitPayload> => {
     const current = latest.current;
     const identity = loadOrCreateIdentity();
@@ -163,56 +235,56 @@ export function StudioEmbed({
     };
 
     const picked = selectBridgePhotos(current.mode, current.trip, current.photos);
-    const native = resolveNativeBridge();
-    const studioPhotos: BridgePhoto[] = [];
-    let missing = 0;
-
-    for (const photo of picked) {
-      let bytes: ArrayBuffer | null = null;
-      try {
-        // 唯一路径：本机缩略图缓存（原图在后端资产里，主应用本机只有这张）
-        bytes = await native.thumbs.get(photo.id, THUMB_MAX_EDGE);
-      } catch {
-        bytes = null;
-      }
-      // 0 字节的 buffer 也当"没有"：小应用那边只会把它当坏图丢掉，白白占一次 transfer
-      if (!bytes || bytes.byteLength === 0) {
-        missing += 1;
-        continue;
-      }
-
-      // **先复制一份再交出去**：`thumbs.get()` 在内存实现（隐私模式 / IndexedDB 不可用）
-      // 下返回的是缓存里的**同一个** ArrayBuffer 实例，而 transfer 会把它 detach ——
-      // 结果是照片库列表里的缩略图立刻变成 0 字节，且没有任何报错。
-      // 一张缩略图十几 KB，复制一遍远便宜于这种幽灵 bug。
-      const owned = bytes.slice(0);
-
-      // 小应用用 `name` 推断"地点名"（`placeNameFromFileName`），所以给个可读的名字
-      const label = photo.caption?.trim() || photo.takenAtLocal?.trim() || photo.id;
-      const payloadPhoto: BridgePhoto = {
-        id: photo.id,
-        bytes: owned,
-        name: `${label}.jpg`,
-        thumbnailDataUrl: `data:image/jpeg;base64,${toBase64(new Uint8Array(owned))}`,
-      };
-      const takenAt = photo.takenAt ?? photo.takenAtLocal;
-      if (takenAt) payloadPhoto.takenAt = takenAt;
-      if (typeof photo.lat === 'number') payloadPhoto.lat = photo.lat;
-      if (typeof photo.lng === 'number') payloadPhoto.lng = photo.lng;
-      studioPhotos.push(payloadPhoto);
-    }
+    const { photos: studioPhotos, missing } = await toBridgePhotos(picked);
 
     setPhotoCount(studioPhotos.length);
     setMissingCount(missing);
 
+    // 阶段 22.1：`trips` 从"整趟行程"变成"摘要"。track 模式给全部行程的摘要，
+    // 用户点开哪一趟再由 `request-trip` 取那一趟的照片。
+    const tripList = current.mode === 'share' && current.trip
+      ? [current.trip]
+      : current.trips ?? [];
+    const summaries = tripList.map((item) => toTripSummary(item, current.photos));
+
     return {
       identity: studioIdentity,
       photos: studioPhotos,
-      // share 模式把这一趟传过去。阶段 10 的小应用**目前不读**它（见类型注释与报告），
-      // 预填表单要等下一阶段改 app；这里不假装它生效。
-      trips: current.mode === 'share' && current.trip ? [current.trip] : [],
+      trips: summaries,
+      ...(current.mode === 'share' && current.trip ? { activeTripId: current.trip.id } : {}),
     };
-  }, []);
+  }, [toBridgePhotos]);
+
+  /**
+   * 小应用要某一趟行程的照片（协议 4）。
+   *
+   * 按需取：只编码这一趟的照片。用户连点两趟时后发的可能先到，`tripId` 由桥
+   * 原样回带，子应用据此丢弃过期结果。
+   */
+  const handleRequestTrip = useCallback(
+    async (tripId: string): Promise<BridgePhoto[]> => {
+      const current = latest.current;
+      const target = (current.trips ?? []).find((item) => item.id === tripId);
+      if (!target) return [];
+      const picked = selectBridgePhotos('share', target, current.photos);
+      const { photos: encoded } = await toBridgePhotos(picked);
+      return encoded;
+    },
+    [toBridgePhotos],
+  );
+
+  /** 小应用回传照片坐标：交给上层落库（嵌入层不碰 API）。 */
+  const handlePhotoLocation = useCallback(
+    async (update: {
+      photoId: string;
+      lat: number;
+      lng: number;
+      source: 'user' | 'exif';
+    }): Promise<void> => {
+      await latest.current.onPhotoLocation?.(update);
+    },
+    [],
+  );
 
   /** 小应用要求把 journey 导回主应用。 */
   const handleImportToMain = useCallback(async (journey: unknown): Promise<void> => {
@@ -322,6 +394,8 @@ export function StudioEmbed({
         onImportToMain: handleImportToMain,
         onDownload: handleDownload,
         onRequestClose: handleRequestClose,
+        onRequestTrip: handleRequestTrip,
+        onPhotoLocation: handlePhotoLocation,
         onError: handleBridgeError,
       },
     });
@@ -344,6 +418,8 @@ export function StudioEmbed({
     handleImportToMain,
     handleDownload,
     handleRequestClose,
+    handleRequestTrip,
+    handlePhotoLocation,
     handleBridgeError,
   ]);
 
@@ -366,7 +442,7 @@ export function StudioEmbed({
       {/* 全屏：`max-w-none` + `translate-0` + `rounded-none` 把 DialogContent 的默认样式压平。
           `studio-embed-content` 给 StudioEmbed.css 定位那个自带的关闭按钮用。 */}
       <DialogContent
-        className="studio-embed-content left-0 top-0 h-[100dvh] w-screen max-w-none translate-x-0 translate-y-0 gap-0 rounded-none border-0 p-0"
+        className="studio-embed-content left-0 top-0 h-[100dvh] w-screen max-h-none max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 p-0"
         aria-describedby="studio-embed-desc"
       >
         {/* 阶段 22：**没有顶栏**。

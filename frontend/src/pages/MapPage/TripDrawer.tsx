@@ -31,6 +31,7 @@ import { type ChangeEvent, useCallback, useMemo, useRef, useState } from 'react'
 import {
   CheckCheck,
   ChevronDown,
+  Copy,
   ChevronRight,
   FolderOpen,
   ImageDown,
@@ -644,9 +645,38 @@ export function TripDrawer({
                           {photo.hasLocation ? (
                             <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
                               <MapPin className="h-3 w-3" />
-                              {photo.lat?.toFixed(4)}, {photo.lng?.toFixed(4)}
+                              {/* 4 位小数是"看得懂"的粒度（约 11 米）；完整值藏进复制按钮，
+                                  需要精确坐标时（填到别的地图里）用 title 也看得到 */}
+                              <span
+                                title={
+                                  photo.lat != null && photo.lng != null
+                                    ? `${photo.lat}, ${photo.lng}`
+                                    : undefined
+                                }
+                              >
+                                {photo.lat?.toFixed(4)}, {photo.lng?.toFixed(4)}
+                              </span>
+                              <button
+                                type="button"
+                                className="rounded p-0.5 transition-colors hover:bg-accent"
+                                aria-label="复制完整经纬度"
+                                title="复制完整经纬度"
+                                onClick={() => {
+                                  if (photo.lat == null || photo.lng == null) return;
+                                  void navigator.clipboard
+                                    ?.writeText(`${photo.lat}, ${photo.lng}`)
+                                    .then(() =>
+                                      toast({ title: '已复制坐标' }),
+                                    )
+                                    .catch(() =>
+                                      toast({ variant: 'destructive', title: '复制失败' }),
+                                    );
+                                }}
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
                               <span className="text-border">·</span>
-                              {photo.locationSource ?? '未知来源'}
+                              {photo.locationSource === 'user' ? '手动补标' : photo.locationSource ?? '未知来源'}
                             </div>
                           ) : (
                             <button

@@ -33,6 +33,16 @@ export interface PhotoTrayProps {
   /** 点一张没坐标的照片：进入补坐标状态。 */
   onLocate: (photoId: string) => void;
   onAddPhotos?: () => void;
+  /**
+   * "从托盘挑一张放到刚才的位置"模式（右键 → 在此处补坐标）。
+   *
+   * 为 true 时点任何照片都走 `onPickAt`，不再区分"已定位/未定位" ——
+   * 用户已经明确选了"放到哪里"，这时候再让他去猜点击行为是多余的。
+   */
+  pickAtActive?: boolean;
+  onPickAt?: (photoId: string) => void;
+  /** 刚刚导入的照片：置顶并打"刚刚导入"角标（用户要能立刻找到它们）。 */
+  highlightIds?: readonly string[];
 }
 
 interface TrayPhoto {
@@ -86,8 +96,14 @@ export function PhotoTray({
   onSelect,
   onLocate,
   onAddPhotos,
+  pickAtActive = false,
+  onPickAt,
+  highlightIds,
 }: PhotoTrayProps): JSX.Element {
-  const photos = trayPhotos(draft);
+  const all = trayPhotos(draft);
+  // 刚导入的置顶：用户刚选完照片，最想看的就是它们，而不是滚到底找
+  const fresh = new Set(highlightIds ?? []);
+  const photos = fresh.size === 0 ? all : [...all].sort((a, b) => Number(fresh.has(b.id)) - Number(fresh.has(a.id)));
   const pending = photos.filter((photo) => !photo.placed).length;
   const listRef = useRef<HTMLUListElement | null>(null);
 
@@ -118,6 +134,7 @@ export function PhotoTray({
     <div className="photo-tray">
       <div className="photo-tray-head">
         <span>{photos.length} 张</span>
+        {pickAtActive ? <span className="photo-tray-pick">点一张放到刚才的位置</span> : null}
         {pending > 0 ? (
           <span className="photo-tray-pending">{pending} 张待定位</span>
         ) : (
@@ -135,12 +152,16 @@ export function PhotoTray({
                 type="button"
                 className={`photo-tile${active ? ' is-active' : ''}${
                   placing ? ' is-placing' : ''
-                }${photo.placed ? '' : ' is-pending'}`}
+                }${photo.placed ? '' : ' is-pending'}${fresh.has(photo.id) ? ' is-fresh' : ''}`}
                 data-photo-id={photo.id}
                 aria-pressed={active}
                 aria-label={`${photo.stopName} 的照片${photo.placed ? '' : '（待定位）'}`}
                 title={photo.placed ? `${photo.stopName} · ${photo.name}` : `${photo.name}（待定位，点一下再点地图）`}
                 onClick={() => {
+                  if (pickAtActive && onPickAt) {
+                    onPickAt(photo.id);
+                    return;
+                  }
                   if (photo.placed) onSelect(photo.id);
                   else onLocate(photo.id);
                 }}
@@ -150,6 +171,9 @@ export function PhotoTray({
                 ) : (
                   <span className="photo-tile-blank" aria-hidden="true" />
                 )}
+                {fresh.has(photo.id) ? (
+                  <span className="photo-tile-fresh">刚刚导入</span>
+                ) : null}
                 <span className={`photo-tile-badge${photo.placed ? ' is-ok' : ''}`}>
                   {photo.placed ? (photo.manual ? '手动' : '定位') : '待定位'}
                 </span>

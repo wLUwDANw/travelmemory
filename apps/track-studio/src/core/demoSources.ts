@@ -173,6 +173,11 @@ export function demoPhotosForExport(photos: readonly Photo[]): SystemPhoto[] {
     lat: typeof photo.lat === 'number' ? photo.lat : undefined,
     lng: typeof photo.lng === 'number' ? photo.lng : undefined,
     thumbnailDataUrl: photo.thumb ?? '',
+    // 阶段 22.1：**必须打标**。演示照片的缩略图是程序化渐变块，一旦混进
+    // "我的照片库"，用户看到的就是一排空白图片，还会以为是自己导入失败。
+    // 这个标记是唯一可靠的分流依据（id 前缀与 hash 都可能被改写）。
+    sourceKind: 'demo' as const,
+    hiddenInLibrary: true,
   }));
 }
 

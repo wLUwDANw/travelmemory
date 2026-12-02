@@ -54,6 +54,9 @@ export interface ListEditorProps {
    * 播放按钮仍然保留（在底部操作条里），因为它是最常用的出口。
    */
   variant?: 'page' | 'drawer';
+  /** 未提交的输入（站点名），由父组件的导航栈保存。 */
+  textDrafts?: Record<string, string>;
+  onTextDraftChange?: (key: string, value: string) => void;
   /**
    * 有照片缺坐标时的批量补点入口。
    *
@@ -87,12 +90,30 @@ function groupByDate(draft: EditableJourney): Array<{ date: string; stops: Edita
 function NameField({
   value,
   onCommit,
+  draftValue,
+  onDraftChange,
 }: {
   value: string;
   onCommit: (next: string) => void;
+  /**
+   * 受控的"半截输入"（阶段 22.1）。
+   *
+   * 不传时退回组件内部 state —— 那只在"输入框一直挂着"时成立。抽屉一关，
+   * 组件卸载，半截名字就没了。传了 `textDrafts` 之后，关掉再打开、返回上一级
+   * 再回来，输入都还在（任务书 §2.3 的硬要求）。
+   */
+  draftValue?: string;
+  onDraftChange?: (next: string) => void;
 }) {
-  const [text, setText] = useState(value);
-  useEffect(() => setText(value), [value]);
+  const [localText, setLocalText] = useState(value);
+  const text = draftValue ?? localText;
+  const setText = (next: string): void => {
+    if (onDraftChange) onDraftChange(next);
+    else setLocalText(next);
+  };
+  useEffect(() => {
+    if (draftValue === undefined) setLocalText(value);
+  }, [value, draftValue]);
   const commit = (): void => {
     const trimmed = text.trim();
     if (trimmed.length === 0) {
@@ -116,6 +137,7 @@ function NameField({
           (event.target as HTMLInputElement).blur();
         }
         if (event.key === 'Escape') {
+          // Esc = 放弃这次改名：本地与受控草稿都退回原值
           setText(value);
           (event.target as HTMLInputElement).blur();
         }
@@ -134,6 +156,8 @@ export function ListEditor({
   scopeChoice = 'auto',
   onScopeChoiceChange,
   variant = 'page',
+  textDrafts,
+  onTextDraftChange,
   onPlay,
   onBack,
   skippedCount,
@@ -304,7 +328,17 @@ export function ListEditor({
                   <div className="editor-main">
                     <NameField
                       value={stop.name}
-                      onCommit={(name) => onChange(renameStop(draft, stop.id, name))}
+                      draftValue={textDrafts?.[`stop-name:${stop.id}`]}
+                      onDraftChange={
+                        onTextDraftChange
+                          ? (next) => onTextDraftChange(`stop-name:${stop.id}`, next)
+                          : undefined
+                      }
+                      onCommit={(name) => {
+                        onChange(renameStop(draft, stop.id, name));
+                        // 提交后清掉半截输入，否则下次打开会看到"已经生效的旧草稿"
+                        onTextDraftChange?.(`stop-name:${stop.id}`, '');
+                      }}
                     />
                     <div className="editor-meta">
                       <span>{stop.photos.length} 张</span>

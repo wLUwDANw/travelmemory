@@ -12,6 +12,8 @@
  * 应用的选择，不是协议的规定。
  */
 
+import type { BridgeTripSummary } from './protocol';
+
 /** 线上传输的一张照片。字段与 `@travelmemory/photo-source` 的 `SystemPhoto` 结构兼容。 */
 export interface BridgePhoto {
   id: string;
@@ -22,6 +24,16 @@ export interface BridgePhoto {
   takenAt?: string;
   lat?: number;
   lng?: number;
+  /**
+   * 这张照片是用户导入的，还是演示数据生成的（阶段 22.1）。
+   *
+   * 为什么必须在**线上**区分：演示行程的照片是程序化生成的渐变块，没有原图也没有
+   * 缩略图。一旦它们混进"我的照片库"，用户看到的就是一排空白方块，以为是导入失败。
+   * 旧的宿主不传这个字段 → 按 `'user'` 处理（那是 v3 时代唯一可能的东西）。
+   */
+  sourceKind?: 'user' | 'demo';
+  /** 明确标记"不进照片库"。缺省视为 `false`。 */
+  hiddenInLibrary?: boolean;
 }
 
 /**
@@ -68,6 +80,11 @@ export function parseBridgePhotos(raw: unknown, fallbackThumbnail: string): Brid
     if (typeof record.takenAt === 'string') photo.takenAt = record.takenAt;
     if (typeof record.lat === 'number' && Number.isFinite(record.lat)) photo.lat = record.lat;
     if (typeof record.lng === 'number' && Number.isFinite(record.lng)) photo.lng = record.lng;
+    // 演示照片的标记必须透传：丢了它，子应用就会把演示图当成用户照片展示
+    if (record.sourceKind === 'demo' || record.sourceKind === 'user') {
+      photo.sourceKind = record.sourceKind;
+    }
+    if (record.hiddenInLibrary === true) photo.hiddenInLibrary = true;
     out.push(photo);
   });
   return out;
@@ -77,4 +94,38 @@ export function parseBridgePhotos(raw: unknown, fallbackThumbnail: string): Brid
 export function parseBridgeInitPhotos(payload: unknown, fallbackThumbnail: string): BridgePhoto[] {
   if (!payload || typeof payload !== 'object') return [];
   return parseBridgePhotos((payload as { photos?: unknown }).photos, fallbackThumbnail);
+}
+
+/**
+ * 把 `init.payload.trips` 洗成行程摘要数组（阶段 22.1）。
+ *
+ * 非法元素静默丢弃（与 `parseBridgePhotos` 同一策略：少一条列表项是可见可恢复的，
+ * 白屏不是）。`photoCount` / `mappedPhotoCount` 缺失时按 0 —— 它们只用于副标题，
+ * 不值得为它们拒掉整条行程。
+ */
+export function parseBridgeTrips(raw: unknown): BridgeTripSummary[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BridgeTripSummary[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const id = typeof record.id === 'string' ? record.id : '';
+    if (id.length === 0) continue;
+    const summary: BridgeTripSummary = {
+      id,
+      title: typeof record.title === 'string' && record.title.length > 0 ? record.title : '未命名行程',
+      photoCount:
+        typeof record.photoCount === 'number' && Number.isFinite(record.photoCount)
+          ? record.photoCount
+          : 0,
+      mappedPhotoCount:
+        typeof record.mappedPhotoCount === 'number' && Number.isFinite(record.mappedPhotoCount)
+          ? record.mappedPhotoCount
+          : 0,
+    };
+    if (typeof record.coverDateStart === 'string') summary.coverDateStart = record.coverDateStart;
+    if (typeof record.coverDateEnd === 'string') summary.coverDateEnd = record.coverDateEnd;
+    out.push(summary);
+  }
+  return out;
 }

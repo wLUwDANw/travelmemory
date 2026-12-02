@@ -71,6 +71,24 @@ export interface EditablePhoto {
   lat?: number;
   /** WGS84。 */
   lng?: number;
+  /**
+   * 这张照片是用户导入的还是演示数据（阶段 22.1）。
+   *
+   * 缺省 = `'user'`。**只用于展示分流**：演示照片不进"我的照片库"，
+   * 但在演示行程自己的画布/托盘里要正常显示 —— 所以不能靠"把演示照片删掉"来实现。
+   */
+  sourceKind?: 'user' | 'demo';
+  /** 明确不进用户照片库。缺省 `false`。 */
+  hiddenInLibrary?: boolean;
+  /**
+   * 坐标从哪来（阶段 22.1）。`exif` = 相机写的；`user` = 用户在地图上点的；
+   * `demo` = 演示数据。
+   *
+   * 与 `EditableStop.manualLat` 的分工：那个是"这一站在画布上放哪"，
+   * 这个是"这张照片本身在哪"。拖动照片钉会**同时**写两者 —— 用户拖的是照片，
+   * 但轨迹要按站点走。
+   */
+  locationSource?: 'exif' | 'user' | 'demo';
 }
 
 export interface EditableStop {
@@ -175,6 +193,28 @@ export function createEmptyDraft(title: string = DEFAULT_JOURNEY_TITLE): Editabl
 }
 
 /**
+ * `SystemPhoto` → `EditablePhoto`。
+ *
+ * 抽出来是因为 `draftFromSystemPhotos` 与 `appendPhotos` 都要构造它 ——
+ * 两份手写的字段列表在加 `sourceKind` 时必然会漏掉一处（第二次踩）。
+ */
+function toEditablePhoto(photo: SystemPhoto): EditablePhoto {
+  const out: EditablePhoto = {
+    id: photo.id,
+    name: photo.name,
+    thumbnailDataUrl: photo.thumbnailDataUrl,
+    ...(photo.takenAt ? { takenAt: photo.takenAt } : {}),
+    ...(typeof photo.lat === 'number' ? { lat: photo.lat } : {}),
+    ...(typeof photo.lng === 'number' ? { lng: photo.lng } : {}),
+  };
+  if (photo.sourceKind) out.sourceKind = photo.sourceKind;
+  if (photo.hiddenInLibrary) out.hiddenInLibrary = true;
+  if (photo.sourceKind === 'demo') out.locationSource = 'demo';
+  else if (hasCoordinate(photo.lat, photo.lng)) out.locationSource = 'exif';
+  return out;
+}
+
+/**
  * 导入的照片 → 草稿。
  *
  * 分组规则与导出（`buildJourneyBundle`）**逐字一致**：先按 UTC 日期分天，
@@ -204,14 +244,7 @@ export function draftFromSystemPhotos(
     const name = placeNameFromFileName(photo.name);
     const last = stops[stops.length - 1];
     if (last && last.date === date && last.name === name) {
-      last.photos.push({
-        id: photo.id,
-        name: photo.name,
-        thumbnailDataUrl: photo.thumbnailDataUrl,
-        takenAt: photo.takenAt,
-        lat: photo.lat,
-        lng: photo.lng,
-      });
+      last.photos.push(toEditablePhoto(photo));
       continue;
     }
     const order = orderByDate.get(date) ?? 0;
@@ -221,16 +254,7 @@ export function draftFromSystemPhotos(
       name,
       date,
       order,
-      photos: [
-        {
-          id: photo.id,
-          name: photo.name,
-          thumbnailDataUrl: photo.thumbnailDataUrl,
-          takenAt: photo.takenAt,
-          lat: photo.lat,
-          lng: photo.lng,
-        },
-      ],
+      photos: [toEditablePhoto(photo)],
       transportToNext: DEFAULT_TRANSPORT,
     });
   }
@@ -527,6 +551,7 @@ export function setPhotoLocation(
   photoId: string,
   lat: number,
   lng: number,
+  source: 'user' | 'exif' = 'user',
 ): EditableJourney {
   if (!hasCoordinate(lat, lng)) return draft;
   let changed = false;
@@ -536,7 +561,9 @@ export function setPhotoLocation(
       if (photo.id !== photoId) return photo;
       if (photo.lat === lat && photo.lng === lng) return photo;
       changed = true;
-      return { ...photo, lat, lng };
+      // 用户点的坐标：`locationSource` 要跟着变，否则导出时会自称"来自 EXIF"，
+      // 而 EXIF 说的是别的地方（跨时区/漂移时这会变成一条错的事实）
+      return { ...photo, lat, lng, locationSource: source };
     });
     return { ...stop, photos };
   });
@@ -586,14 +613,7 @@ export function appendPhotos(
         break;
       }
     }
-    const photo: EditablePhoto = {
-      id: row.photo.id,
-      name: row.photo.name,
-      thumbnailDataUrl: row.photo.thumbnailDataUrl,
-      takenAt: row.photo.takenAt,
-      lat: row.photo.lat,
-      lng: row.photo.lng,
-    };
+    const photo = toEditablePhoto(row.photo);
     if (target) {
       target.photos.push(photo);
       continue;

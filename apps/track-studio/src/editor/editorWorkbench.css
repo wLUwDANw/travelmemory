@@ -403,3 +403,231 @@
 .drawer-actions .btn-primary {
   margin-left: auto;
 }
+
+/* ── 照片钉（阶段 22.1） ─────────────────────────────────────── */
+
+/*
+ * 用户的原话："像一个气泡，后面还跟英文/照片名字，默认不显示，只显示图片。
+ * 图片应该改成圆角矩形气泡，下面一个钉子尖角戳到选中坐标的位置。"
+ *
+ * 所以：`translate(-50%, -100%)` —— 气泡的**底边中点**才是坐标点，尖角从那里
+ * 往下探出去。用 `-50%/-50%` 会让整个气泡居中在坐标上，尖角无处可指。
+ */
+.stop-marker.stop-pin {
+  transform: translate(-50%, -100%);
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  font-size: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  cursor: grab;
+}
+
+.stop-pin:active {
+  cursor: grabbing;
+}
+
+/* 照片本身：圆角矩形（不是圆）—— 圆角矩形更像"一张照片"，圆形像"头像" */
+.stop-pin .stop-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 2px solid var(--ed-marker-bg);
+  box-shadow: 0 6px 16px rgb(15 23 42 / 0.28);
+}
+
+.stop-pin .stop-thumb img {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  object-fit: cover;
+  display: block;
+  /* 拖拽时不要触发浏览器的"拖图片"默认行为（那会中断 pointer 序列） */
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+.stop-pin .stop-thumb-index {
+  right: -5px;
+  bottom: -5px;
+  border-width: 2px;
+  font-size: 10px;
+}
+
+/* 没有照片的站：编号圆点 + 同样的尖角 */
+.stop-pin .stop-index {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid var(--ed-marker-bg);
+  box-shadow: 0 6px 16px rgb(15 23 42 / 0.24);
+  font-size: 12px;
+}
+
+/* 尖角：尖端指着真实坐标。用 border 画三角形，不额外加载任何图片 */
+.stop-pin-tip {
+  width: 0;
+  height: 0;
+  margin-top: -1px;
+  border-left: 7px solid transparent;
+  border-right: 7px solid transparent;
+  border-top: 9px solid var(--ed-marker-bg);
+  filter: drop-shadow(0 2px 2px rgb(15 23 42 / 0.22));
+}
+
+.stop-pin.stop-marker--active .stop-thumb,
+.stop-pin.stop-marker--active .stop-index {
+  border-color: var(--ed-accent);
+  box-shadow: 0 0 0 3px var(--ed-accent-soft), 0 6px 16px rgb(15 23 42 / 0.28);
+}
+
+.stop-pin.stop-marker--active .stop-pin-tip {
+  border-top-color: var(--ed-accent);
+}
+
+/* 托盘里选中的照片：对应站点带一圈光晕，一眼看出"我刚点的是哪一个" */
+.stop-pin.stop-marker--highlight .stop-thumb,
+.stop-pin.stop-marker--highlight .stop-index {
+  outline: 3px solid var(--ed-accent-soft);
+  outline-offset: 2px;
+}
+
+/* ── 右键菜单（阶段 22.1） ───────────────────────────────────── */
+
+.context-menu {
+  position: absolute;
+  z-index: 40;
+  min-width: 208px;
+  max-width: 260px;
+  padding: 6px;
+  border: 1px solid var(--ed-line);
+  border-radius: 12px;
+  background: var(--ed-marker-bg);
+  box-shadow: 0 16px 40px rgb(15 23 42 / 0.28);
+  backdrop-filter: blur(8px);
+  /* 浮层不吃地图的拖拽：只有菜单项本身可点 */
+  pointer-events: auto;
+}
+
+.context-menu-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.context-menu-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 7px 9px;
+  text-align: left;
+  font-family: inherit;
+  color: var(--ed-fg);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.context-menu-item:hover,
+.context-menu-item:focus-visible {
+  background: var(--ed-surface-hover);
+  outline: none;
+}
+
+.context-menu-label {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.context-menu-hint {
+  font-size: 10px;
+  color: var(--ed-muted);
+}
+
+.context-menu-form,
+.context-menu-photos {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px;
+}
+
+.context-menu-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.context-menu-thumbs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.context-menu-thumb {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--ed-line);
+  border-radius: 8px;
+  background: var(--ed-surface);
+  cursor: pointer;
+}
+
+.context-menu-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.context-menu-thumb:hover {
+  border-color: var(--ed-accent);
+}
+
+/* ── 托盘：刚导入与"指定落点"（阶段 22.1） ───────────────────── */
+
+/* "点一张放到刚才的位置"：这是模式提示，不是按钮，用强调色描边 */
+.photo-tray-pick {
+  padding: 1px 8px;
+  font-size: 10px;
+  color: var(--ed-accent);
+  border: 1px solid var(--ed-accent);
+  border-radius: 999px;
+}
+
+/* 刚导入：左上角一枚小标，配合置顶排序 —— 用户刚选完照片，最想看的就是它们 */
+.photo-tile-fresh {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  padding: 1px 5px;
+  font-size: 9px;
+  line-height: 14px;
+  color: var(--ed-accent-ink);
+  background: var(--ed-accent);
+  border-radius: 999px;
+}
+
+.photo-tile.is-fresh {
+  border-color: var(--ed-accent);
+  box-shadow: 0 0 0 2px var(--ed-accent-soft);
+}
+
+/* 指定落点模式：整块托盘给一点提示色，让人知道"现在点哪张都会放到刚才那里" */
+.photo-tray-pick ~ .photo-tray-grid .photo-tile {
+  cursor: crosshair;
+}

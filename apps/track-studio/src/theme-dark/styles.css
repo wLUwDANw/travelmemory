@@ -1156,6 +1156,11 @@
 /* 完成页：沿用 .modal-mask / .modal 的居中卡片，只是宽一点、带视频 */
 .theme-dark .done-modal {
   width: min(720px, 92vw);
+  /* 阶段 22.1：根容器是 `overflow: hidden`，这里不自己滚的话，
+     矮视口下"下载/返回编辑"会被裁在屏幕外（排查滚动问题时一并修掉）。 */
+  max-height: 92vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 20px 22px 18px;
   border: 1px solid var(--line);
   border-radius: 4px;

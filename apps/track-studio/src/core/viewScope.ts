@@ -138,8 +138,13 @@ export function classifyScope(
     };
   }
 
-  if (placed.length < 2) {
-    return { scope: 'micro', spanM: 0, reason: '站点不足两个，按微观视图逐站显示' };
+  if (placed.length === 0) {
+    // 空白地图上还写"不足两个，按微观逐站显示"是句废话 —— 一个站都没有，
+    // 用户在等的是"怎么开始"，不是视图说明
+    return { scope: 'micro', spanM: 0, reason: '还没有站点' };
+  }
+  if (placed.length === 1) {
+    return { scope: 'micro', spanM: 0, reason: '只有 1 个站点，先按微观看看' };
   }
 
   if (spanM > threshold) {
