@@ -135,6 +135,12 @@ afterBack:   ["photo-tray-drawer"]                  ← 返回只关最上层
 
 ## §5 契约：为什么没升到 4
 
+> **阶段 22.1 已升到 v4**（`request-close` 之后又加了 `request-trip` / `trip-photos` /
+> `photo-location`，`init.trips` 也从 `unknown[]` 变成 `BridgeTripSummary[]`）。
+> 下面是当时的判断，保留作为历史记录；现行契约见
+> [`stage22-followup-map-photo-interaction.md`](./stage22-followup-map-photo-interaction.md) §8。
+
+
 任务书建议随 A 方案升到 v4。**没有升**，因为 B 方案不需要任何地图协作消息：
 
 ```

@@ -189,9 +189,8 @@ describe('CanvasEditor', () => {
     });
     expect(latest.stops[0].manualLat).toBeDefined();
 
-    const undoButton = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === '撤销',
-    )!;
+    // 阶段 22.2：撤销变成纯图标按钮，靠 `data-action` 找（不再有文字）
+    const undoButton = container.querySelector<HTMLButtonElement>('[data-action="undo"]')!;
     await act(async () => {
       fireEvent.click(undoButton);
     });

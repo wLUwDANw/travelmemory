@@ -1,0 +1,216 @@
+/** 右键菜单样式（阶段 22.2）。
+ *
+ * 两套形态共用一套配色变量（`--ed-*`），所以浅色嵌入版与深色独立版都不用改这里。
+ *
+ * 尺寸按**手指**定的：每个菜单项至少 44px 高（Android 的最小可点区域），
+ * 窄屏用底部面板而不是贴指针的小卡片 —— 手指会挡住弹出的位置。
+ */
+
+.ctx-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  padding: 0;
+  border: 0;
+  background: rgb(2 6 14 / 0.28);
+  cursor: default;
+}
+
+.ctx-menu {
+  position: absolute;
+  z-index: 46;
+  width: 260px;
+  max-height: min(70vh, 520px);
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--ed-line);
+  border-radius: 14px;
+  background: var(--ed-marker-bg);
+  box-shadow: 0 18px 44px rgb(2 6 14 / 0.34);
+  backdrop-filter: blur(10px);
+}
+
+/* ── 底部面板（窄屏） ───────────────────────────────────────── */
+
+.ctx-menu--sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  max-height: 72vh;
+  padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
+  border: 0;
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -12px 40px rgb(2 6 14 / 0.38);
+}
+
+/* ── 顶部信息卡 ─────────────────────────────────────────────── */
+
+.ctx-header {
+  display: flex;
+  gap: 10px;
+  padding: 8px 8px 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--ed-line);
+}
+
+.ctx-header-thumb {
+  width: 52px;
+  height: 52px;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--ed-surface-hover);
+}
+
+.ctx-header-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ctx-header-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-header-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ed-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ctx-header-meta {
+  font-size: 10px;
+  color: var(--ed-muted);
+}
+
+.ctx-header-coord {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ed-muted);
+}
+
+/* ── 菜单项 ─────────────────────────────────────────────────── */
+
+.ctx-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ctx-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  /* 44px 是 Android 的最小可点尺寸 */
+  min-height: 44px;
+  justify-content: center;
+  padding: 7px 10px;
+  text-align: left;
+  font-family: inherit;
+  color: var(--ed-fg);
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.ctx-item:hover,
+.ctx-item:focus-visible {
+  background: var(--ed-surface-hover);
+  outline: none;
+}
+
+.ctx-item--danger .ctx-item-label {
+  color: var(--ed-danger);
+}
+
+.ctx-item.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.ctx-item.is-disabled:hover {
+  background: transparent;
+}
+
+.ctx-item-label {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ctx-item-hint {
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--ed-muted);
+}
+
+/* ── 二级面板 ───────────────────────────────────────────────── */
+
+.ctx-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 2px;
+}
+
+.ctx-panel-title {
+  padding: 4px 8px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--ed-muted);
+}
+
+.ctx-panel-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--ed-fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.ctx-panel-option:hover,
+.ctx-panel-option:focus-visible {
+  background: var(--ed-surface-hover);
+  outline: none;
+}
+
+.ctx-panel-option.is-active {
+  color: var(--ed-accent);
+  border-color: var(--ed-accent);
+  background: var(--ed-accent-soft);
+}
+
+.ctx-sheet-close {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 6px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--ed-muted);
+  background: transparent;
+  border: 1px solid var(--ed-line);
+  border-radius: 12px;
+  cursor: pointer;
+}

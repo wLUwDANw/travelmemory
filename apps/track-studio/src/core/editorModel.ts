@@ -81,6 +81,15 @@ export interface EditablePhoto {
   /** 明确不进用户照片库。缺省 `false`。 */
   hiddenInLibrary?: boolean;
   /**
+   * 用户给这张照片起的标题（阶段 22.2）。缺省 undefined = 没起过，**不显示**。
+   *
+   * 与 `name`（文件名）分开：文件名是导入时的事实，标题是用户的表达。
+   * 地图上默认只显示图片，标题只在右键信息卡与 inspector 里出现。
+   */
+  title?: string;
+  /** 用户给这张照片定的类型（"门票""住宿"…）。缺省 undefined = 没定义，不显示。 */
+  photoType?: string;
+  /**
    * 坐标从哪来（阶段 22.1）。`exif` = 相机写的；`user` = 用户在地图上点的；
    * `demo` = 演示数据。
    *
@@ -135,6 +144,14 @@ export interface EditableJourney {
    * 与 `clusterId` 的区别：这个是"整体怎么看"，那个是"这几个站算一组"。
    */
   viewScopeOverride?: ViewScope;
+  /**
+   * 手动组的封面照片（阶段 22.2）：`clusterId -> photoId`。
+   *
+   * 为什么放在 journey 上而不是 stop 上：封面是**组**的属性，而组是若干 stop 的
+   * 集合；挂到某一个 stop 上会让"哪个 stop 说了算"变成隐式规则。
+   * 键是裸 `clusterId`（不带 `manual:` 前缀），与 `EditableStop.clusterId` 对齐。
+   */
+  clusterCoverPhotoIds?: Record<string, string>;
 }
 
 /** 导出给播放器的结果：能上轨迹的照片 + 被跳过的照片 id。 */
@@ -628,6 +645,205 @@ export function appendPhotos(
     });
   }
   return normalize({ ...draft, stops });
+}
+
+/* ── 顺序、清空、组封面（阶段 22.2） ────────────────────────── */
+
+/**
+ * 清空当前行程（保留标题）。
+ *
+ * **只清草稿**：不碰照片库、不碰后端、不碰信物身份。撤销能恢复 ——
+ * 所以 `clearDraft` 必须返回一份**新的**空草稿，调用方走 `commit`。
+ */
+export function clearDraft(draft: EditableJourney): EditableJourney {
+  if (draft.stops.length === 0 && !draft.viewScopeOverride && !draft.clusterCoverPhotoIds) {
+    return draft;
+  }
+  return { title: draft.title, stops: [] };
+}
+
+/**
+ * 把某一站挪到指定下标（跨天也成立）。
+ *
+ * ## 为什么不能只交换两个 stop 对象
+ *
+ * `normalize()` 按 `(date, order)` 排序。把第 5 站和"第 1 站"交换对象之后，
+ * 两者的 `date` 也跟着换了 —— 再排一次就又回到原样（"移了等于没移"）。
+ *
+ * 所以这里的口径是：**位置决定日期**。移动之后，第 i 个位置沿用移动前第 i 个
+ * 位置原有的日期。于是"移到最前"= 它成为第一天，"其余各站顺移一天"，
+ * 这正是用户手动排序时的心智模型。
+ */
+export function moveStopToIndex(
+  draft: EditableJourney,
+  stopId: string,
+  toIndex: number,
+): EditableJourney {
+  const current = normalize(draft);
+  const from = current.stops.findIndex((stop) => stop.id === stopId);
+  if (from < 0) return draft;
+  const to = Math.max(0, Math.min(current.stops.length - 1, Math.trunc(toIndex)));
+  if (from === to) return draft;
+
+  const slots = current.stops.map((stop) => stop.date);
+  const ordered = [...current.stops];
+  const [moved] = ordered.splice(from, 1);
+  ordered.splice(to, 0, moved);
+
+  const stops = ordered.map((stop, index) => ({
+    ...stop,
+    date: slots[index],
+    order: 0,
+  }));
+  return normalize({ ...current, stops });
+}
+
+/** 前移 / 后移一层。`direction` 用语义名而不是 ±1，调用点读起来不会搞反。 */
+export function moveStop(
+  draft: EditableJourney,
+  stopId: string,
+  direction: 'up' | 'down',
+): EditableJourney {
+  // 下标从规范化后的顺序里算，但把**原始 draft** 交给 `moveStopToIndex`：
+  // 传规范化副本会让"没变化"返回副本而不是入参，调用方就没法用 `===` 判断有没有改。
+  const from = normalize(draft).stops.findIndex((stop) => stop.id === stopId);
+  if (from < 0) return draft;
+  return moveStopToIndex(draft, stopId, direction === 'up' ? from - 1 : from + 1);
+}
+
+/** 移到最前 / 最后。 */
+export function moveStopToEdge(
+  draft: EditableJourney,
+  stopId: string,
+  edge: 'first' | 'last',
+): EditableJourney {
+  const last = normalize(draft).stops.length - 1;
+  return moveStopToIndex(draft, stopId, edge === 'first' ? 0 : last);
+}
+
+/**
+ * 从当前行程里移除一张照片，**并把变空的站一起清掉**。
+ *
+ * 与 `removePhoto` 的区别：那个保留空站（画布上"先放站、后补照片"是合法状态），
+ * 这个用在"从行程移除"的右键菜单里 —— 用户删掉最后一站的照片，期望那一站也消失，
+ * 而不是留一个空钉子。**两张都不碰照片库**。
+ */
+export function removePhotoFromDraft(draft: EditableJourney, photoId: string): EditableJourney {
+  const without = removePhoto(draft, photoId);
+  if (without === draft) return draft;
+  const stops = without.stops.filter((stop) => stop.photos.length > 0);
+  return normalize({
+    ...without,
+    stops,
+    // 组封面指向被删照片时一并清掉，否则气泡会去取一张不存在的图
+    ...(without.clusterCoverPhotoIds
+      ? {
+          clusterCoverPhotoIds: Object.fromEntries(
+            Object.entries(without.clusterCoverPhotoIds).filter(([, id]) => id !== photoId),
+          ),
+        }
+      : {}),
+  });
+}
+
+/**
+ * 给"没有明确交通方式"的站点补默认值（自驾）。
+ *
+ * 不用来修历史数据 —— 只在导出/重画前做一次兜底，避免线段因为 `undefined`
+ * 掉进某个未定义分支（旧草稿、旧 journey 包都可能有）。
+ */
+export function ensureTransportDefaults(draft: EditableJourney): EditableJourney {
+  let changed = false;
+  const stops = draft.stops.map((stop) => {
+    if (stop.transportToNext && stop.transportToNext !== undefined) return stop;
+    changed = true;
+    return { ...stop, transportToNext: DEFAULT_TRANSPORT };
+  });
+  return changed ? { ...draft, stops } : draft;
+}
+
+/**
+ * 在某一站**之后**插入一个新站（"从这里插入站点" / 轨迹线段右键）。
+ *
+ * 日期跟随被插入的那一站 —— 插在两天之间时，用户的心智是"就在这一段里"，
+ * 而不是"跳到今天"。
+ */
+export function insertStopAfter(
+  draft: EditableJourney,
+  afterStopId: string,
+  lat: number,
+  lng: number,
+  name?: string,
+): { draft: EditableJourney; stopId: string | null } {
+  if (!hasCoordinate(lat, lng)) return { draft, stopId: null };
+  const current = normalize(draft);
+  const index = current.stops.findIndex((stop) => stop.id === afterStopId);
+  const id = `s${Date.now().toString(36)}${current.stops.length}`;
+  const anchor = index >= 0 ? current.stops[index] : current.stops[current.stops.length - 1];
+  const date = anchor ? anchor.date : dateFromMs(Date.now());
+  const order = anchor ? anchor.order + 1 : 0;
+  const stop: EditableStop = {
+    id,
+    name: (name ?? '').trim() || `站点 ${current.stops.length + 1}`,
+    date,
+    order,
+    photos: [],
+    manualLat: lat,
+    manualLng: lng,
+    transportToNext: DEFAULT_TRANSPORT,
+  };
+  const stops = [...current.stops];
+  // 同一站之后的其他站顺移一位，避免 order 撞车后被 normalize 排到别处
+  const shifted = stops.map((item) =>
+    item.date === date && item.order >= order ? { ...item, order: item.order + 1 } : item,
+  );
+  shifted.splice(index >= 0 ? index + 1 : shifted.length, 0, stop);
+  return { draft: normalize({ ...current, stops: shifted }), stopId: id };
+}
+
+/**
+ * 给手动组设封面。
+ *
+ * 组不在草稿里（自动合并出来的气泡）时**先落成手动组**：封面是"用户的选择"，
+ * 选择必须能被撤销、能被再次打开时看到 —— 挂在派生气泡上没有持久化位置。
+ * 返回 `{ draft, clusterId }`，调用方用它把 UI 的选中态指向新的手动组。
+ */
+export function setClusterCover(
+  draft: EditableJourney,
+  memberStopIds: readonly string[],
+  photoId: string,
+): { draft: EditableJourney; clusterId: string | null } {
+  const wanted = new Set(memberStopIds);
+  const members = draft.stops.filter((stop) => wanted.has(stop.id));
+  if (members.length < 2) return { draft, clusterId: null };
+  const owned = members.some((stop) => stop.photos.some((photo) => photo.id === photoId));
+  if (!owned) return { draft, clusterId: null };
+
+  // 已有 clusterId 就沿用，否则新开一个（与 `mergeIntoCluster` 的 id 口径一致）
+  const existing = members.find((stop) => stop.clusterId)?.clusterId;
+  const clusterId = existing ?? `g${Date.now().toString(36)}`;
+  const stops = draft.stops.map((stop) =>
+    wanted.has(stop.id)
+      ? { ...stop, clusterId, scopeHint: 'macro' as const }
+      : stop,
+  );
+  return {
+    draft: {
+      ...draft,
+      stops,
+      clusterCoverPhotoIds: { ...(draft.clusterCoverPhotoIds ?? {}), [clusterId]: photoId },
+    },
+    clusterId,
+  };
+}
+
+/** 取某个组的封面照片 id（没有就用 undefined，由调用方回落到第一张有图的）。 */
+export function clusterCoverPhotoId(
+  draft: EditableJourney,
+  clusterId: string,
+): string | undefined {
+  const bare = clusterId.replace(/^manual:/, '');
+  return draft.clusterCoverPhotoIds?.[bare];
 }
 
 /* ── journey 包互转（journey-2026.1） ────────────────────────── */

@@ -55,6 +55,22 @@ export interface TilesEditorMapOptions {
   onViewChange?: (view: MapView) => void;
 }
 
+/**
+ * 平面视图 → WGS84 视图。
+ *
+ * 对外契约只有一条：**`onViewChange` 给出去的永远是 WGS84**。
+ * 高德那侧是 GCJ-02，任何一处漏转都会让画布把钉子画偏 500m —— 而且只在嵌入入口
+ * 出现，独立入口永远复现不了。所以换算收敛到这一个函数，并用单测钉住。
+ */
+export function toWgs84View(
+  view: { lng: number; lat: number; zoom: number },
+  plane: 'gcj02' | 'wgs84',
+): { lng: number; lat: number; zoom: number } {
+  if (plane === 'wgs84') return { lng: view.lng, lat: view.lat, zoom: view.zoom };
+  const point = gcj02ToWgs84(view.lng, view.lat);
+  return { lng: point.lng, lat: point.lat, zoom: view.zoom };
+}
+
 /** 一个 `MapController` + 坐标系口径 → `EditorMapController`（对外 WGS84）。 */
 function wrapInner(inner: MapController): EditorMapController {
   const isGcj = inner.coordinateSystem === 'gcj02';
@@ -69,7 +85,7 @@ function wrapInner(inner: MapController): EditorMapController {
 
   // 一次注册，转发给所有后注册的订阅者 —— 这样换图时不用重新挂事件
   inner.onViewChange((raw) => {
-    const view: MapView = { ...unproject(raw.lng, raw.lat), zoom: raw.zoom };
+    const view: MapView = toWgs84View(raw, isGcj ? 'gcj02' : 'wgs84');
     for (const handler of viewHandlers) handler(view);
   });
   inner.onClick((lng, lat, at) => {
@@ -216,7 +232,9 @@ export function createTilesEditorMap(
     zoom: grid.getView().zoom,
     interactive: options.interactive,
     paintFallback: true,
-    onViewChange: (view) => options.onViewChange?.(view),
+    // **故意不转发** `onViewChange`：这里给的是 GCJ-02 平面坐标，
+    // 直接抛给调用方就违反了"对外一律 WGS84"的承诺。
+    // 换图成功后由 `wrapInner` 注册的回调统一转发（已转 WGS84）。
   })
     .then((inner) => {
       if (destroyed) {

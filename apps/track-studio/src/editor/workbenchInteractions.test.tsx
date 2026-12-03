@@ -16,7 +16,10 @@ import { fireEvent } from '@testing-library/react';
 import type { SystemPhoto } from '@travelmemory/photo-source';
 
 import {
+  clearDraft,
   draftFromSystemPhotos,
+  moveStop,
+  setClusterCover,
   setPhotoLocation,
   type EditableJourney,
 } from '../core/editorModel';
@@ -81,6 +84,13 @@ function Harness({ initial }: { initial: EditableJourney }): JSX.Element {
       onPlacePhotoAt={(photoId, lat, lng) =>
         setHistory((state) => commit(state, setPhotoLocation(state.present, photoId, lat, lng)))
       }
+      onClear={() => setHistory((state) => commit(state, clearDraft(state.present)))}
+      onSetClusterCover={(memberIds, photoId) =>
+        setHistory((state) => {
+          const result = setClusterCover(state.present, memberIds, photoId);
+          return result.clusterId ? commit(state, result.draft) : state;
+        })
+      }
       onOpenList={() => undefined}
       onPlay={() => undefined}
       onBack={() => undefined}
@@ -93,6 +103,16 @@ async function render(draft: EditableJourney = baseDraft()): Promise<void> {
   await act(async () => {
     root.render(<Harness initial={draft} />);
   });
+}
+
+/** 用一份**新的**草稿重开一局：`Harness` 的 history 只在挂载时初始化，
+ *  同一个 root 再 render 不会重读 `initial`。 */
+async function renderFresh(draft: EditableJourney): Promise<void> {
+  await act(async () => {
+    root.unmount();
+  });
+  root = createRoot(container);
+  await render(draft);
 }
 
 /** 底图画布（事件监听挂在它上面）。 */
@@ -315,5 +335,159 @@ describe('照片钉', () => {
     expect(latest.stops[0].manualLat).toBeTypeOf('number');
     // 照片自己的坐标也跟着写（主应用照片库要能看到这个坐标）
     expect(latest.stops[0].photos[0].locationSource).toBe('user');
+  });
+});
+
+describe('左下角三图标胶囊', () => {
+  it('三个纯图标按钮，没有文字', async () => {
+    await render();
+    const undo = container.querySelector<HTMLElement>('[data-action="undo"]')!;
+    const redo = container.querySelector<HTMLElement>('[data-action="redo"]')!;
+    const clear = container.querySelector<HTMLElement>('[data-action="clear"]')!;
+
+    for (const button of [undo, redo, clear]) {
+      expect(button).not.toBeNull();
+      expect((button.textContent ?? '').trim()).toBe('');
+      expect(button.querySelector('svg')).not.toBeNull();
+    }
+    // 语义靠 title / aria-label，不靠可见文字
+    expect(clear.getAttribute('aria-label')).toBe('清空当前行程');
+    expect(undo.getAttribute('aria-label')).toBe('撤销');
+  });
+
+  it('清空要确认：取消不动草稿，确认后清空且能撤销', async () => {
+    await render();
+    expect(latest.stops).toHaveLength(2);
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-action="clear"]')?.click();
+    });
+    const card = container.querySelector('[data-testid="confirm-card"]');
+    expect(card).not.toBeNull();
+
+    // 取消：一根头发都不动
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-action="confirm-cancel"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="confirm-card"]')).toBeNull();
+    expect(latest.stops).toHaveLength(2);
+
+    // 确认：清空
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-action="clear"]')?.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-action="confirm-ok"]')?.click();
+    });
+    expect(latest.stops).toHaveLength(0);
+
+    // 撤销能恢复（清空必须只是一次历史）
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-action="undo"]')?.click();
+    });
+    expect(latest.stops).toHaveLength(2);
+  });
+});
+
+describe('轨迹线段', () => {
+  it('两站一条线、三站两条线，且带 from/to/transport', async () => {
+    await render();
+    let legs = Array.from(container.querySelectorAll('[data-testid="route-leg"]'));
+    expect(legs).toHaveLength(1);
+    expect(legs[0].getAttribute('data-from-id')).toBe('s1');
+
+    const three = baseDraft();
+    three.stops.push({ ...three.stops[1], id: 's3', name: '黄山', order: 2 });
+    await renderFresh(three);
+    legs = Array.from(container.querySelectorAll('[data-testid="route-leg"]'));
+    expect(legs).toHaveLength(2);
+  });
+
+  it('顺序变了，线段端点跟着变（不是缓存的旧端点）', async () => {
+    const draft = baseDraft();
+    const reordered = moveStop(draft, draft.stops[1].id, 'up');
+    await renderFresh(reordered);
+
+    const leg = container.querySelector('[data-testid="route-leg"]')!;
+    // 前移之后，第一条线从"灵隐寺"出发
+    expect(leg.getAttribute('data-from-id')).toBe(reordered.stops[0].id);
+    expect(reordered.stops[0].name).toBe('灵隐寺');
+  });
+
+  it('右键线段弹菜单：改交通方式 / 插入 / 查看 / 删除后一站 / 取消', async () => {
+    await render();
+    const leg = container.querySelector('[data-testid="route-leg"]')!;
+    const hit = leg.querySelectorAll('line')[0];
+
+    await act(async () => {
+      fireEvent.contextMenu(hit, { clientX: 600, clientY: 380, bubbles: true, cancelable: true });
+    });
+
+    const menu = container.querySelector('[data-testid="leg-menu"]');
+    expect(menu).not.toBeNull();
+    const actions = Array.from(menu!.querySelectorAll('[data-context-action]')).map((node) =>
+      node.getAttribute('data-context-action'),
+    );
+    expect(actions).toEqual(['transport', 'insert', 'inspect', 'remove-next', 'cancel']);
+  });
+
+  it('线段右键改交通方式：写到出发站的 transportToNext', async () => {
+    await render();
+    const leg = container.querySelector('[data-testid="route-leg"]')!;
+    await act(async () => {
+      fireEvent.contextMenu(leg.querySelectorAll('line')[0], {
+        clientX: 600,
+        clientY: 380,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-context-action="transport"]')?.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-transport-option="train"]')?.click();
+    });
+
+    expect(latest.stops[0].transportToNext).toBe('train');
+  });
+});
+
+describe('地图照片钉右键', () => {
+  it('没有"设为起点/终点"这类顺序项，但有改交通方式', async () => {
+    await render();
+    const pin = container.querySelector<HTMLElement>('[aria-label="站点 西湖"]')!;
+    await act(async () => {
+      fireEvent.contextMenu(pin, { clientX: 640, clientY: 400, bubbles: true, cancelable: true });
+    });
+
+    const actions = Array.from(
+      container.querySelectorAll('[data-testid="pin-menu"] [data-context-action]'),
+    ).map((node) => node.getAttribute('data-context-action'));
+
+    expect(actions).toContain('transport');
+    expect(actions).not.toContain('up');
+    expect(actions).not.toContain('down');
+    // 单站没有"拆开这一组"
+    expect(actions).not.toContain('split');
+    // 未成组时不显示"设为该组封面"
+    expect(actions).not.toContain('set-cover');
+  });
+
+  it('组内超过 1 站才显示"拆开这一组"', async () => {
+    const grouped = setClusterCover(baseDraft(), ['s1', 's2'], 'p1').draft;
+    // 强制宏观，让两组站合并成一个气泡
+    await renderFresh({ ...grouped, viewScopeOverride: 'macro' });
+
+    const bubble = container.querySelector<HTMLElement>('[data-testid="scope-bubble"]');
+    expect(bubble).not.toBeNull();
+    await act(async () => {
+      fireEvent.contextMenu(bubble!, { clientX: 640, clientY: 400, bubbles: true, cancelable: true });
+    });
+    const actions = Array.from(
+      container.querySelectorAll('[data-testid="pin-menu"] [data-context-action]'),
+    ).map((node) => node.getAttribute('data-context-action'));
+    expect(actions).toContain('split');
+    expect(actions).toContain('set-cover');
   });
 });

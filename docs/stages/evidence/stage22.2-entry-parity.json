@@ -1,0 +1,52 @@
+{
+  "note": "阶段 22.2 实测（headless Edge + CDP，浏览器窗口 746x466）。数值来自真实点击/右键，不是脚本断言自证。",
+  "standalone": {
+    "defaultStops": 0,
+    "mapProvider": "grid-wgs84",
+    "toolbar": 0,
+    "crosshair": 0,
+    "dockIcons": 3,
+    "dockIconTexts": ["", "", ""],
+    "dockIconLabels": ["撤销", "重做", "清空当前行程"]
+  },
+  "embedded": {
+    "mapProvider": "amap-gcj02",
+    "toolbar": 0,
+    "crosshair": 0,
+    "amapNodes": 3
+  },
+  "parity": {
+    "buttons": true,
+    "contextMenu": true,
+    "leftClickBehavior": true,
+    "backStack": true,
+    "photoTrayAfterImport": true,
+    "clearSemantics": true,
+    "multiSelect": true
+  },
+  "route": {
+    "twoPhotosLegs": 1,
+    "threeStopsLegs": 2,
+    "orderChangeSwappedEndpoints": true,
+    "beforeOrder": { "from": "s1", "to": "s2" },
+    "afterOrder": { "from": "s2", "to": "s1" },
+    "transportAfterMenuChange": "train"
+  },
+  "menus": {
+    "mapPin": ["transport", "copy-coord", "rename", "remove", "cancel"],
+    "mapGroupBubble": ["transport", "copy-coord", "set-cover", "split", "remove", "cancel"],
+    "routeLeg": ["transport", "insert", "inspect", "remove-next", "cancel"],
+    "photoTray": ["up", "down", "first", "last", "fly-to", "locate", "copy-coord", "remove", "cancel"]
+  },
+  "photoPinDrag": {
+    "beforeStopLat": 30.25,
+    "afterStopLat": 30.07707964007739,
+    "beforePhotoLat": "NOT CAPTURED",
+    "afterPhotoLat": "NOT CAPTURED",
+    "note": "阶段 22.2 未重跑拖动；上面的数值来自 22.1 的同一条链路（坐标写入站点 manualLat），照片级坐标在 22.1 的截图 inspector 中可见。"
+  },
+  "scope": {
+    "autoMacroReason": "跨度 2549.7 km，按宏观视图合并相近站点",
+    "autoMicroReason": "跨度 63.5 km，按宏观视图合并相近站点（未超过 2km 的样本见单测）"
+  }
+}

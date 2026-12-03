@@ -112,3 +112,130 @@ export function formatCoord(lat?: number, lng?: number, digits = 4): string {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return '未定位';
   return `${lat.toFixed(digits)}, ${lng.toFixed(digits)}`;
 }
+
+/* ── 五处右键的菜单定义（阶段 22.2） ─────────────────────────── */
+
+export interface MenuItemSpec {
+  id: string;
+  label: string;
+  hint?: string;
+  disabledReason?: string;
+  danger?: boolean;
+}
+
+/** 照片托盘 / 文字列表共用的顺序项（命名按用户确认的"前移/后移/置顶/置底"）。 */
+export function orderMenuItems(options: {
+  canUp: boolean;
+  canDown: boolean;
+}): MenuItemSpec[] {
+  return [
+    { id: 'up', label: '前移', hint: '往前挪一位', ...(options.canUp ? {} : { disabledReason: '已经是第一张' }) },
+    { id: 'down', label: '后移', hint: '往后挪一位', ...(options.canDown ? {} : { disabledReason: '已经是最后一张' }) },
+    { id: 'first', label: '移到最前', hint: '成为第一站', ...(options.canUp ? {} : { disabledReason: '已经在最前' }) },
+    { id: 'last', label: '移到最后', hint: '成为最后一站', ...(options.canDown ? {} : { disabledReason: '已经在最后' }) },
+  ];
+}
+
+/**
+ * 照片托盘右键。
+ *
+ * 顺序调整**只在这里**和文字列表里做 —— 地图上的照片钉右键不带顺序项
+ * （用户明确要求去掉"设为起点/设为终点"）。在地图上改顺序等于改轨迹走向，
+ * 但用户看不到其他照片的位置，容易改乱。
+ */
+export function trayMenuItems(options: {
+  hasCoordinate: boolean;
+  inGroup: boolean;
+  canUp: boolean;
+  canDown: boolean;
+}): MenuItemSpec[] {
+  return [
+    ...orderMenuItems({ canUp: options.canUp, canDown: options.canDown }),
+    {
+      id: 'fly-to',
+      label: '放到地图上',
+      hint: options.hasCoordinate ? '选中并飞到这个点' : '进入补坐标状态',
+    },
+    { id: 'locate', label: options.hasCoordinate ? '修改坐标' : '补全坐标', hint: '在地图上点一下' },
+    {
+      id: 'copy-coord',
+      label: '复制经纬度',
+      ...(options.hasCoordinate ? { hint: '复制完整坐标' } : { disabledReason: '这张照片还没有坐标' }),
+    },
+    ...(options.inGroup
+      ? [{ id: 'set-cover', label: '设为该组封面', hint: '气泡里显示这张' }]
+      : []),
+    { id: 'remove', label: '从当前行程移除', hint: '不删除照片本身', danger: true },
+    { id: 'cancel', label: '取消' },
+  ];
+}
+
+/** 地图照片钉 / 合并气泡右键。**没有顺序项**（用户明确要求）。 */
+export function pinMenuItems(options: {
+  isGroup: boolean;
+  memberCount: number;
+  hasCoordinate: boolean;
+}): MenuItemSpec[] {
+  return [
+    { id: 'transport', label: '改下一段交通方式', hint: '这一段线的走法' },
+    {
+      id: 'copy-coord',
+      label: '复制经纬度',
+      ...(options.hasCoordinate ? { hint: '复制完整坐标' } : { disabledReason: '这一站还没有坐标' }),
+    },
+    ...(options.isGroup
+      ? [{ id: 'set-cover', label: '设为该组封面', hint: '气泡里显示这张' }]
+      : [{ id: 'rename', label: '修改站点名', hint: '改完立刻生效' }]),
+    ...(options.isGroup && options.memberCount > 1
+      ? [{ id: 'split', label: '拆开这一组', hint: `${options.memberCount} 站拆回单站`, danger: true }]
+      : []),
+    { id: 'remove', label: '从当前行程移除', hint: '不删除照片本身', danger: true },
+    { id: 'cancel', label: '取消' },
+  ];
+}
+
+/** 轨迹线段右键。 */
+export function legMenuItems(): MenuItemSpec[] {
+  return [
+    { id: 'transport', label: '改这一段交通方式', hint: '立刻改变线型与颜色' },
+    { id: 'insert', label: '从这里插入站点', hint: '在这两点之间放一站' },
+    { id: 'inspect', label: '查看这一段', hint: '出发 / 到达 / 距离' },
+    { id: 'remove-next', label: '删除后一站', hint: '删掉到达站，不删照片', danger: true },
+    { id: 'cancel', label: '取消' },
+  ];
+}
+
+/** 文字版行右键。 */
+export function listMenuItems(options: { canUp: boolean; canDown: boolean }): MenuItemSpec[] {
+  return [
+    ...orderMenuItems(options),
+    { id: 'transport', label: '改下一段交通方式', hint: '这一段线的走法' },
+    { id: 'locate', label: '定位到地图', hint: '关掉抽屉并选中这一站' },
+    { id: 'remove', label: '从当前行程移除', hint: '不删除照片本身', danger: true },
+    { id: 'cancel', label: '取消' },
+  ];
+}
+
+/** 二次确认的文案（清空 / 删除 / 拆组都要过一道）。 */
+export const CONFIRM_COPY = {
+  clear: {
+    title: '清空当前行程？',
+    body: '这会从空白地图重新开始。撤销可以恢复，照片库不受影响。',
+    confirm: '确认清空',
+  },
+  removePhoto: {
+    title: '从当前行程移除？',
+    body: '照片本身还在照片库里，只是不再属于这趟行程。撤销可以恢复。',
+    confirm: '移除',
+  },
+  removeStop: {
+    title: '删除这一站？',
+    body: '这一站会从行程里消失。撤销可以恢复，照片库不受影响。',
+    confirm: '删除',
+  },
+  split: {
+    title: '拆开这一组？',
+    body: '拆开后每个站单独显示，可以分别拖动。再次合并需要重新多选。',
+    confirm: '拆开',
+  },
+} as const;

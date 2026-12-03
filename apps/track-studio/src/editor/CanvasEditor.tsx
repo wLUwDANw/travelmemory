@@ -31,7 +31,10 @@ import {
 
 import {
   applyStopMove,
+  clusterCoverPhotoId,
+  insertStopAfter,
   removeStop,
+  renameStop,
   resetStopLocation,
   setPhotoLocation,
   setTransport,
@@ -39,6 +42,7 @@ import {
   type EditableJourney,
   type EditableStop,
 } from '../core/editorModel';
+import { haversine } from '@travelmemory/geo';
 import { fitView, screenToWgs84, stopToScreen } from './canvasGeometry';
 import { gridMapFactory } from '../map/editorMap';
 import type { EditorMapController, MapFactory, MapView, ScreenPoint } from '../map/types';
@@ -56,7 +60,16 @@ import {
   type ScopeChoice,
   type ScopeCluster,
 } from '../core/viewScope';
-import { formatCoord, isDragGesture } from './workbenchCommands';
+import {
+  CONFIRM_COPY,
+  CONTEXT_MENU_ITEMS,
+  formatCoord,
+  isDragGesture,
+  legMenuItems,
+  pinMenuItems,
+  type ContextAction,
+} from './workbenchCommands';
+import { ContextMenu } from './ContextMenu';
 import { useWorkbenchInteractions } from './useWorkbenchInteractions';
 import './editor.css';
 import './editorWorkbench.css';
@@ -122,6 +135,10 @@ export interface CanvasEditorProps {
   toast?: string | null;
   /** 在线底图不可用时的提示（"已降级为离线底图"）。 */
   providerNotice?: string | null;
+  /** 清空当前行程（父组件负责压历史，画布只负责确认）。 */
+  onClear?: () => void;
+  /** 给某个组设封面（`memberStopIds` 长度 >= 2）。 */
+  onSetClusterCover?: (memberStopIds: readonly string[], photoId: string) => void;
 }
 
 /** 视口尺寸兜底：jsdom 里 `clientWidth` 恒为 0，没有它站点会全叠在 (0,0)。 */
@@ -165,6 +182,8 @@ export function CanvasEditor({
   onTextDraftChange,
   toast,
   providerNotice,
+  onClear,
+  onSetClusterCover,
 }: CanvasEditorProps): JSX.Element {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<EditorMapController | null>(null);
@@ -197,6 +216,30 @@ export function CanvasEditor({
   /** 在线底图是否已降级（true = 现在跑的是格网）。 */
   const [degraded, setDegraded] = useState(false);
 
+  /**
+   * 地图上的右键菜单（照片钉 / 合并气泡 / 轨迹线段）。
+   *
+   * 与 `useWorkbenchInteractions` 的"空白右键"分开：那个是"在这里新建"，
+   * 这个是"对某个已有东西做什么"。两者共用同一块 `ContextMenu` 组件，
+   * 所以视觉一致，但状态机不该混在一起（空白菜单的状态里没有 stopId）。
+   */
+  const [mapMenu, setMapMenu] = useState<
+    | { kind: 'pin'; stopId: string | null; clusterId: string | null; at: { x: number; y: number } }
+    | { kind: 'leg'; fromId: string; toId: string; at: { x: number; y: number } }
+    | null
+  >(null);
+  /** 菜单的二级面板：选交通方式 / 改站名。 */
+  const [mapPanel, setMapPanel] = useState<'transport' | 'rename' | null>(null);
+  /** 二次确认（清空 / 删站 / 拆组）。 */
+  const [confirm, setConfirm] = useState<'clear' | 'removeStop' | 'removeNext' | 'split' | null>(null);
+  /** 确认框要作用在哪个站（删除后一站时与 `mapMenu` 解耦）。 */
+  const [confirmTarget, setConfirmTarget] = useState<string | null>(null);
+  /** "查看这一段"的小浮层。 */
+  const [legInfo, setLegInfo] = useState<{ fromId: string; toId: string } | null>(null);
+  /** "在这段中间插入一站"：下一次左键点地图是插入，不是选站。 */
+  const insertAfterRef = useRef<string | null>(null);
+  const [insertHint, setInsertHint] = useState(false);
+
   const fittedRef = useRef(false);
   const placingRef = useRef<string | null>(placingPhotoId);
   placingRef.current = placingPhotoId;
@@ -204,6 +247,8 @@ export function CanvasEditor({
   placePhotoRef.current = onPlacePhoto;
   const onPhotoMovedRef = useRef(onPhotoMoved);
   onPhotoMovedRef.current = onPhotoMoved;
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
 
   /* ── 交互（左右键、右键菜单、新建站表单） ─────────────────── */
 
@@ -255,9 +300,23 @@ export function CanvasEditor({
     if (placedPoints(draftRef.current).length > 0) fittedRef.current = true;
 
     controller.onClick((lng, lat) => {
-      // 左键点地图：**绝不新增站点**（阶段 22.1）。只做两件事：
-      // 补坐标态下落点，或清掉选中。
+      // 左键点地图：**绝不新增站点**（阶段 22.1）。只有三种合法语义：
+      // 插入站点（用户从线段右键显式进入）、补坐标、清选中。
       closeMenuRef.current();
+      setMapMenu(null);
+
+      const after = insertAfterRef.current;
+      if (after) {
+        insertAfterRef.current = null;
+        setInsertHint(false);
+        const result = insertStopAfter(draftRef.current, after, lat, lng);
+        if (result.stopId) {
+          setSelectedId(result.stopId);
+          commitRef.current(result.draft);
+        }
+        return;
+      }
+
       if (placingRef.current) {
         placePhotoRef.current?.(lat, lng);
         return;
@@ -267,6 +326,7 @@ export function CanvasEditor({
     });
 
     controller.onContextMenu((lng, lat, at) => {
+      setMapMenu(null);
       openMenuRef.current({ x: at.x, y: at.y, lat, lng });
     });
 
@@ -474,12 +534,150 @@ export function CanvasEditor({
     return item.stop.transportToNext;
   };
   const coverOfCluster = (cluster: ScopeCluster): string | null => {
+    // 用户设过"该组封面"就用它；没有才回落到成员里第一张有图的
+    const pinned = clusterCoverPhotoId(draft, cluster.id);
+    if (pinned) {
+      for (const member of cluster.members) {
+        const hit = member.photos.find((photo) => photo.id === pinned);
+        if (hit?.thumbnailDataUrl) return hit.thumbnailDataUrl;
+      }
+    }
     for (const member of cluster.members) {
       const hit = member.photos.find((photo) => photo.thumbnailDataUrl);
       if (hit) return hit.thumbnailDataUrl;
     }
     return null;
   };
+
+  /* ── 地图右键：把菜单动作翻译成草稿操作 ─────────────────── */
+
+  const menuStop =
+    mapMenu?.kind === 'pin' && mapMenu.stopId
+      ? (draft.stops.find((stop) => stop.id === mapMenu.stopId) ?? null)
+      : null;
+  const menuCluster =
+    mapMenu?.kind === 'pin' && mapMenu.clusterId
+      ? (scopeView.clusters.find((cluster) => cluster.id === mapMenu.clusterId) ?? null)
+      : null;
+  /** 菜单要操作的那张照片（单站取封面，组取组封面）。 */
+  const menuPhotoId = (() => {
+    if (menuCluster) {
+      const pinned = clusterCoverPhotoId(draft, menuCluster.id);
+      if (pinned) return pinned;
+      for (const member of menuCluster.members) {
+        const hit = member.photos.find((photo) => photo.thumbnailDataUrl);
+        if (hit) return hit.id;
+      }
+      return null;
+    }
+    return menuStop?.photos.find((photo) => photo.thumbnailDataUrl)?.id ?? null;
+  })();
+  const menuAnchor = menuCluster ? menuCluster.center : menuStop ? stopCoordinate(menuStop) : null;
+
+  const closeMapMenu = useCallback((): void => {
+    setMapMenu(null);
+    setMapPanel(null);
+  }, []);
+
+  const setTransportFor = useCallback(
+    (stopId: string | null, mode: TransportMode): void => {
+      if (!stopId) return;
+      onCommit(setTransport(draft, stopId, mode));
+    },
+    [draft, onCommit],
+  );
+
+  const handlePinAction = (id: string): void => {
+    if (id === 'cancel') {
+      closeMapMenu();
+      return;
+    }
+    if (id === 'transport') {
+      setMapPanel('transport');
+      return;
+    }
+    if (id === 'rename') {
+      setMapPanel('rename');
+      return;
+    }
+    if (id === 'copy-coord') {
+      if (menuAnchor && typeof navigator !== 'undefined') {
+        void navigator.clipboard?.writeText(`${menuAnchor.lat}, ${menuAnchor.lng}`);
+      }
+      closeMapMenu();
+      return;
+    }
+    if (id === 'set-cover') {
+      if (menuCluster && menuPhotoId) {
+        onSetClusterCover?.(
+          menuCluster.members.map((member) => member.id),
+          menuPhotoId,
+        );
+      }
+      closeMapMenu();
+      return;
+    }
+    if (id === 'split') {
+      setConfirm('split');
+      return;
+    }
+    if (id === 'remove') {
+      setConfirm('removeStop');
+    }
+  };
+
+  const handleLegAction = (id: string): void => {
+    if (id === 'cancel') {
+      closeMapMenu();
+      return;
+    }
+    if (mapMenu?.kind !== 'leg') return;
+    const { fromId, toId } = mapMenu;
+    if (id === 'transport') {
+      setMapPanel('transport');
+      return;
+    }
+    if (id === 'insert') {
+      insertAfterRef.current = fromId;
+      setInsertHint(true);
+      closeMapMenu();
+      return;
+    }
+    if (id === 'inspect') {
+      setLegInfo({ fromId, toId });
+      closeMapMenu();
+      return;
+    }
+    if (id === 'remove-next') {
+      setConfirmTarget(toId);
+      setConfirm('removeNext');
+    }
+  };
+
+  const runConfirm = (): void => {
+    if (confirm === 'clear') {
+      onClear?.();
+    } else if (confirm === 'removeStop' && menuStop) {
+      onCommit(removeStop(draft, menuStop.id));
+      setSelectedId(null);
+    } else if (confirm === 'removeNext' && confirmTarget) {
+      onCommit(removeStop(draft, confirmTarget));
+      setLegInfo(null);
+    } else if (confirm === 'split' && menuCluster) {
+      // 手动组有 clusterId 可清；自动组只能给成员打"强制单站"
+      onCommit(
+        menuCluster.source === 'manual'
+          ? splitCluster(draft, menuCluster.id)
+          : markAsSingle(draft, menuCluster.members.map((member) => member.id)),
+      );
+      setSelectedClusterId(null);
+    }
+    setConfirm(null);
+    setConfirmTarget(null);
+    closeMapMenu();
+  };
+
+  const confirmCopy = confirm ? CONFIRM_COPY[confirm === 'clear' ? 'clear' : confirm === 'split' ? 'split' : 'removeStop'] : null;
 
   const tip = providerNotice ?? (degraded ? '在线底图不可用，已降级为离线底图' : null);
 
@@ -505,18 +703,55 @@ export function CanvasEditor({
             const to = toScreen(b.lng, b.lat);
             const style = TRANSPORT_STYLE[transportOf(item)];
             const key = item.kind === 'cluster' ? item.cluster.id : item.stop.id;
+            const fromId = item.kind === 'cluster'
+              ? (item.cluster.members[item.cluster.members.length - 1]?.id ?? '')
+              : item.stop.id;
+            const toId = next.kind === 'cluster'
+              ? (next.cluster.members[0]?.id ?? '')
+              : next.stop.id;
             return (
-              <line
-                key={`${key}-line`}
-                x1={from.x}
-                y1={from.y}
-                x2={to.x}
-                y2={to.y}
-                stroke={style.color}
-                strokeWidth={1.6}
-                strokeDasharray={style.dash.length > 0 ? style.dash.join(' ') : undefined}
-                opacity={0.85}
-              />
+              <g key={`${key}-leg`} data-testid="route-leg" data-from-id={fromId} data-to-id={toId} data-transport={transportOf(item)}>
+                {/* 命中区：1.6px 的线用鼠标都点不中，手机更不可能。
+                    透明粗线只负责接收事件，视觉上完全看不见。 */}
+                <line
+                  x1={from.x}
+                  y1={from.y}
+                  x2={to.x}
+                  y2={to.y}
+                  stroke="transparent"
+                  strokeWidth={18}
+                  style={{ pointerEvents: 'stroke', cursor: 'context-menu' }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const host = hostRef.current?.getBoundingClientRect();
+                    setSelectedId(null);
+                    setSelectedClusterId(null);
+                    setMapPanel(null);
+                    setLegInfo(null);
+                    setMapMenu({
+                      kind: 'leg',
+                      fromId,
+                      toId,
+                      at: {
+                        x: event.clientX - (host?.left ?? 0),
+                        y: event.clientY - (host?.top ?? 0),
+                      },
+                    });
+                  }}
+                />
+                <line
+                  x1={from.x}
+                  y1={from.y}
+                  x2={to.x}
+                  y2={to.y}
+                  stroke={style.color}
+                  strokeWidth={1.6}
+                  strokeDasharray={style.dash.length > 0 ? style.dash.join(' ') : undefined}
+                  opacity={0.85}
+                  style={{ pointerEvents: 'none' }}
+                />
+              </g>
             );
           })}
         </svg>
@@ -538,6 +773,24 @@ export function CanvasEditor({
                 style={{ left: screen.x, top: screen.y }}
                 aria-label={`站点组 ${first?.name ?? ''} 等 ${cluster.members.length} 站，${cluster.photoCount} 张照片`}
                 aria-pressed={active}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const host = hostRef.current?.getBoundingClientRect();
+                  setMapPanel(null);
+                  setLegInfo(null);
+                  setSelectedClusterId(cluster.id);
+                  setSelectedId(null);
+                  setMapMenu({
+                    kind: 'pin',
+                    stopId: null,
+                    clusterId: cluster.id,
+                    at: {
+                      x: event.clientX - (host?.left ?? 0),
+                      y: event.clientY - (host?.top ?? 0),
+                    },
+                  });
+                }}
                 onPointerDown={(event) => {
                   // 气泡**不可拖**：合并组的成员还没有共同的新坐标。
                   event.stopPropagation();
@@ -581,6 +834,24 @@ export function CanvasEditor({
               aria-label={`站点 ${stop.name}`}
               title={`${stop.name} · ${photos} 张照片 · ${formatCoord(point.lat, point.lng)}`}
               aria-pressed={active}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const host = hostRef.current?.getBoundingClientRect();
+                setMapPanel(null);
+                setLegInfo(null);
+                setSelectedId(stop.id);
+                setSelectedClusterId(null);
+                setMapMenu({
+                  kind: 'pin',
+                  stopId: stop.id,
+                  clusterId: null,
+                  at: {
+                    x: event.clientX - (host?.left ?? 0),
+                    y: event.clientY - (host?.top ?? 0),
+                  },
+                });
+              }}
               onPointerDown={(event) => {
                 event.stopPropagation();
                 try {
@@ -635,50 +906,22 @@ export function CanvasEditor({
           </div>
         )}
 
-        {/* 右键菜单：贴着指针弹，Esc / 点空白关闭 */}
-        {interactions.menu && (
-          <div
-            className="context-menu"
-            data-testid="context-menu"
-            style={{
-              left: Math.max(8, interactions.menu.point.x),
-              top: Math.max(8, interactions.menu.point.y),
-            }}
-            role="menu"
-          >
-            {interactions.menu.mode === 'root' && (
-              <ul className="context-menu-list">
-                {[
-                  { id: 'add-stop' as const, label: '添加普通站点', hint: '在这个位置放一个新站' },
-                  { id: 'add-photo-stop' as const, label: '添加照片站点', hint: '把一张待定位的照片放到这里' },
-                  { id: 'locate-photo' as const, label: '在此处补坐标', hint: '先从照片托盘挑一张' },
-                  { id: 'cancel' as const, label: '取消', hint: '' },
-                ].map((item) => (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      className="context-menu-item"
-                      role="menuitem"
-                      data-context-action={item.id}
-                      onClick={() => interactions.choose(item.id)}
-                    >
-                      <span className="context-menu-label">{item.label}</span>
-                      {item.hint ? <span className="context-menu-hint">{item.hint}</span> : null}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {interactions.menu.mode === 'stop-form' && (
-              <div className="context-menu-form">
-                <label className="context-menu-label" htmlFor="context-stop-name">
+        {/* 空白处右键：新建（三个入口都走同一块菜单组件） */}
+        <ContextMenu
+          open={interactions.menu !== null}
+          at={interactions.menu ? interactions.menu.point : null}
+          items={CONTEXT_MENU_ITEMS.map((item) => ({ id: item.id, label: item.label, hint: item.hint }))}
+          onPick={(id) => interactions.choose(id as ContextAction)}
+          onClose={interactions.closeMenu}
+          panel={
+            interactions.menu?.mode === 'stop-form' ? (
+              <div className="ctx-form">
+                <label className="ctx-panel-title" htmlFor="context-stop-name">
                   新站点名字
                 </label>
                 <input
                   id="context-stop-name"
                   className="fl-input"
-                  // 受控在 navigation 的 textDrafts 里：关掉菜单再打开，半截名字还在
                   value={interactions.newStopName}
                   placeholder="第 N 站"
                   onChange={(event) => interactions.setNewStopName(event.target.value)}
@@ -686,65 +929,65 @@ export function CanvasEditor({
                     if (event.key === 'Enter') interactions.confirmNewStop();
                   }}
                 />
-                <div className="context-menu-actions">
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    data-action="cancel-stop"
-                    onClick={interactions.closeMenu}
-                  >
+                <div className="ctx-form-actions">
+                  <button type="button" className="btn btn-ghost" data-action="cancel-stop" onClick={interactions.closeMenu}>
                     取消
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    data-action="confirm-stop"
-                    onClick={interactions.confirmNewStop}
-                  >
+                  <button type="button" className="btn btn-primary" data-action="confirm-stop" onClick={interactions.confirmNewStop}>
                     添加
                   </button>
                 </div>
               </div>
-            )}
-
-            {interactions.menu.mode === 'photo-list' && (
-              <div className="context-menu-photos">
+            ) : interactions.menu?.mode === 'photo-list' ? (
+              <div className="ctx-form">
                 {interactions.unplacedPhotos.length === 0 ? (
                   <p className="fl-empty">没有待定位的照片</p>
                 ) : (
-                  <ul className="context-menu-thumbs">
+                  <ul className="ctx-thumbs">
                     {interactions.unplacedPhotos.map((photo) => (
                       <li key={photo.id}>
                         <button
                           type="button"
-                          className="context-menu-thumb"
+                          className="ctx-thumb"
                           data-context-photo={photo.id}
                           title={photo.name}
                           aria-label={`把 ${photo.name} 放到这里`}
                           onClick={() => interactions.pickPhoto(photo.id)}
                         >
-                          {photo.thumbnailDataUrl ? (
-                            <img src={photo.thumbnailDataUrl} alt="" />
-                          ) : (
-                            <span className="photo-tile-blank" aria-hidden="true" />
-                          )}
+                          {photo.thumbnailDataUrl ? <img src={photo.thumbnailDataUrl} alt="" /> : null}
                         </button>
                       </li>
                     ))}
                   </ul>
                 )}
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  data-action="cancel-photo"
-                  onClick={interactions.closeMenu}
-                >
+                <button type="button" className="btn btn-ghost" data-action="cancel-photo" onClick={interactions.closeMenu}>
                   取消
                 </button>
               </div>
+            ) : null
+          }
+        />
+
+        {/* 空态：地图是空的，用户不知道该点哪里。给"加照片"和"右键放站"两条明确的路。 */}
+        {draft.stops.length === 0 && (
+          <div className="canvas-empty">
+            <p className="canvas-empty-title">这张旅程还是空的</p>
+            <p>
+              先导入照片，按拍摄时间自动排成轨迹；也可以在地图上<b>右键</b>手动放一个站。
+            </p>
+            {onAddPhotos && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onAddPhotos}
+                data-action="add-photos"
+              >
+                选择照片
+              </button>
             )}
           </div>
         )}
+
       </div>
 
       {/* 浮层：整层 pointer-events: none，只有具体的块接收事件 */}
@@ -774,6 +1017,16 @@ export function CanvasEditor({
           ) : null}
         </div>
 
+        {insertHint ? (
+          <FloatingChip
+            tone="accent"
+            testId="insert-hint"
+            style={{ position: 'absolute', left: '50%', top: '12px', transform: 'translateX(-50%)' }}
+          >
+            点地图在这一段中间放一个站 · Esc 取消
+          </FloatingChip>
+        ) : null}
+
         {/* 补坐标：不跳页面，就在这张地图上点一下 */}
         {placingPhotoId ? (
           <FloatingChip
@@ -793,25 +1046,74 @@ export function CanvasEditor({
           </FloatingChip>
         ) : null}
 
+        {/* 左下角：三个纯图标胶囊（撤销 / 重做 / 清空）。
+            图标比文字省一半宽度，手机上尤其明显；语义靠 title + aria-label。 */}
         <FloatingActionDock corner="bottom-left">
           <button
             type="button"
-            className="btn btn-ghost"
+            className="dock-icon"
             onClick={onUndo}
             disabled={!canUndo}
             data-action="undo"
+            title="撤销"
+            aria-label="撤销"
           >
-            撤销
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
+              <path
+                d="M9 14 4 9l5-5M4 9h9a6 6 0 0 1 0 12h-3"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
           <button
             type="button"
-            className="btn btn-ghost"
+            className="dock-icon"
             onClick={onRedo}
             disabled={!canRedo}
             data-action="redo"
+            title="重做"
+            aria-label="重做"
           >
-            重做
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
+              <path
+                d="m15 14 5-5-5-5M20 9h-9a6 6 0 0 0 0 12h3"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
+          {onClear && (
+            <button
+              type="button"
+              className="dock-icon dock-icon--danger"
+              onClick={() => {
+                setConfirm('clear');
+                setConfirmTarget(null);
+                closeMapMenu();
+              }}
+              data-action="clear"
+              title="清空当前行程"
+              aria-label="清空当前行程"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
+                <path
+                  d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+          )}
         </FloatingActionDock>
 
         <FloatingActionDock corner="bottom-right">
@@ -941,10 +1243,213 @@ export function CanvasEditor({
           </FloatingPanel>
         )}
 
+        {/* 地图上的右键菜单：照片钉 / 气泡 / 线段共用一块组件 */}
+        <ContextMenu
+          open={mapMenu !== null}
+          at={mapMenu ? mapMenu.at : null}
+          testId={mapMenu?.kind === 'leg' ? 'leg-menu' : 'pin-menu'}
+          header={
+            mapMenu?.kind === 'pin' ? (
+              <div className="ctx-photo">
+                <span className="ctx-header-thumb">
+                  {menuPhotoId
+                    ? (() => {
+                        const photo = (menuCluster?.members ?? (menuStop ? [menuStop] : []))
+                          .flatMap((member) => member.photos)
+                          .find((item) => item.id === menuPhotoId);
+                        return photo?.thumbnailDataUrl ? (
+                          <img src={photo.thumbnailDataUrl} alt="" />
+                        ) : null;
+                      })()
+                    : null}
+                </span>
+                <span className="ctx-header-body">
+                  <span className="ctx-header-title">
+                    {menuCluster
+                      ? `站点组 · ${menuCluster.members.length} 站 / ${menuCluster.photoCount} 张`
+                      : (menuStop?.name ?? '站点')}
+                  </span>
+                  {menuCluster ? (
+                    <span className="ctx-header-meta">
+                      {menuCluster.members.map((member) => member.name).join(' · ')}
+                    </span>
+                  ) : null}
+                  <span className="ctx-header-coord">
+                    📍 {formatCoord(menuAnchor?.lat, menuAnchor?.lng)}
+                  </span>
+                </span>
+              </div>
+            ) : mapMenu?.kind === 'leg' ? (
+              <div className="ctx-header-body">
+                <span className="ctx-header-title">
+                  {(draft.stops.find((stop) => stop.id === mapMenu.fromId)?.name ?? '出发站')} →{' '}
+                  {(draft.stops.find((stop) => stop.id === mapMenu.toId)?.name ?? '到达站')}
+                </span>
+                <span className="ctx-header-coord">
+                  {legDistanceLabel(draft, mapMenu.fromId, mapMenu.toId)}
+                </span>
+              </div>
+            ) : undefined
+          }
+          items={
+            mapPanel
+              ? []
+              : mapMenu?.kind === 'leg'
+                ? legMenuItems()
+                : mapMenu?.kind === 'pin'
+                  ? pinMenuItems({
+                      isGroup: menuCluster !== null,
+                      memberCount: menuCluster?.members.length ?? 0,
+                      hasCoordinate: menuAnchor !== null,
+                    })
+                  : []
+          }
+          onPick={mapMenu?.kind === 'leg' ? handleLegAction : handlePinAction}
+          onClose={closeMapMenu}
+          panel={
+            mapPanel === 'transport' ? (
+              <div>
+                <p className="ctx-panel-title">改下一段交通方式</p>
+                {TRANSPORT_MODES.map((mode) => {
+                  const current = mapMenu?.kind === 'leg' ? null : menuStop?.transportToNext;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`ctx-panel-option${current === mode ? ' is-active' : ''}`}
+                      data-transport-option={mode}
+                      onClick={() => {
+                        const targetId =
+                          mapMenu?.kind === 'leg'
+                            ? mapMenu.fromId
+                            : (mapMenu?.kind === 'pin' ? (menuStop?.id ?? null) : null);
+                        setTransportFor(targetId, mode);
+                        closeMapMenu();
+                      }}
+                    >
+                      {TRANSPORT_STYLE[mode].label}
+                    </button>
+                  );
+                })}
+                <button type="button" className="btn btn-ghost" onClick={() => setMapPanel(null)}>
+                  返回
+                </button>
+              </div>
+            ) : mapPanel === 'rename' && menuStop ? (
+              <div className="ctx-form">
+                <label className="ctx-panel-title" htmlFor="pin-rename">
+                  站点名
+                </label>
+                <input
+                  id="pin-rename"
+                  className="fl-input"
+                  value={textDrafts?.[`pin-rename:${menuStop.id}`] ?? menuStop.name}
+                  onChange={(event) =>
+                    onTextDraftChange?.(`pin-rename:${menuStop.id}`, event.target.value)
+                  }
+                />
+                <div className="ctx-form-actions">
+                  <button type="button" className="btn btn-ghost" onClick={() => setMapPanel(null)}>
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    data-action="confirm-rename"
+                    onClick={() => {
+                      const typed = textDrafts?.[`pin-rename:${menuStop.id}`];
+                      if (typeof typed === 'string' && typed.trim().length > 0) {
+                        onCommit(renameStop(draft, menuStop.id, typed));
+                        onTextDraftChange?.(`pin-rename:${menuStop.id}`, '');
+                      }
+                      closeMapMenu();
+                    }}
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
+            ) : null
+          }
+        />
+
+        {/* 二次确认：清空 / 删站 / 拆组都从这里走 */}
+        {confirm && confirmCopy ? (
+          <div className="confirm-layer" role="dialog" aria-modal="true">
+            <div className="confirm-card" data-testid="confirm-card">
+              <p className="confirm-title">{confirmCopy.title}</p>
+              <p className="confirm-body">{confirmCopy.body}</p>
+              <div className="confirm-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  data-action="confirm-cancel"
+                  onClick={() => {
+                    setConfirm(null);
+                    setConfirmTarget(null);
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  data-action="confirm-ok"
+                  onClick={runConfirm}
+                >
+                  {confirmCopy.confirm}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {/* 查看这一段 */}
+        {legInfo ? (
+          <FloatingPanel anchor="top-right" width={280} title="这一段" testId="leg-info">
+            <p className="fl-meta">
+              {(draft.stops.find((stop) => stop.id === legInfo.fromId)?.name ?? '出发站')} →{' '}
+              {(draft.stops.find((stop) => stop.id === legInfo.toId)?.name ?? '到达站')}
+            </p>
+            <p className="fl-meta fl-muted">{legDistanceLabel(draft, legInfo.fromId, legInfo.toId)}</p>
+            <p className="fl-meta fl-muted">
+              当前：{TRANSPORT_STYLE[draft.stops.find((stop) => stop.id === legInfo.fromId)?.transportToNext ?? 'drive'].label}
+            </p>
+            <div className="fl-row">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setMapMenu({ kind: 'leg', ...legInfo, at: { x: 40, y: 40 } });
+                  setMapPanel('transport');
+                  setLegInfo(null);
+                }}
+              >
+                改交通方式
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={() => setLegInfo(null)}>
+                关闭
+              </button>
+            </div>
+          </FloatingPanel>
+        ) : null}
+
         {drawerSlot}
       </div>
     </div>
   );
+}
+
+/** 一段线的距离文案；任一端没有坐标就说"未定位"，不编造。 */
+function legDistanceLabel(draft: EditableJourney, fromId: string, toId: string): string {
+  const from = draft.stops.find((stop) => stop.id === fromId);
+  const to = draft.stops.find((stop) => stop.id === toId);
+  const a = from ? stopCoordinate(from) : null;
+  const b = to ? stopCoordinate(to) : null;
+  if (!a || !b) return '未定位 · 无法估算距离';
+  const meters = haversine(a.lat, a.lng, b.lat, b.lng);
+  if (meters >= 1000) return `约 ${(meters / 1000).toFixed(1)} km`;
+  return `约 ${Math.round(meters)} m`;
 }
 
 /** 取有坐标的站点，交给 `fitStops` 算视野。 */

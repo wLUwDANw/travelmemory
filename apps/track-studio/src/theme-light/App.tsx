@@ -90,6 +90,7 @@ import {
   type NavState,
 } from '../navigation/workspaceNav';
 import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
+import { useDraftActions } from '../editor/useDraftActions';
 import { DonePanel } from './ui/DonePanel';
 import { EmbedGuidance } from './ui/EmbedGuidance';
 import { PlayStage } from './ui/PlayStage';
@@ -173,6 +174,24 @@ function ThemeLightApp(): JSX.Element {
   const previewDraft = useCallback((next: EditableJourney) => {
     setHistory((state) => replace(state, next));
   }, []);
+
+  /** 草稿级动作：与独立版共用同一个 hook（清空 / 合并 / 组封面 / 移除）。 */
+  const draftActions = useDraftActions({
+    draft: history.present,
+    onCommit: (next) => setHistory((state) => commit(state, next)),
+  });
+
+  /** 清空：复位界面状态，但**不动**照片库与宿主连接。 */
+  const handleClear = useCallback((): void => {
+    draftActions.clear();
+    setPlacingPhotoId(null);
+    setPendingPlaceAt(null);
+    setJustImported([]);
+    setToastText(null);
+    setSourceName(null);
+    setNav(createNav());
+    setFitSignal((n) => n + 1);
+  }, [draftActions]);
 
   /** 切视图尺度：进撤销栈（理由同深色版）。 */
   const handleScopeChoice = useCallback((next: ScopeChoice) => {
@@ -589,6 +608,8 @@ function ThemeLightApp(): JSX.Element {
         openLayer('photo-tray');
       }}
       onPhotoMoved={(photoId, lat, lng) => sendPhotoLocation(photoId, lat, lng, 'user')}
+      onClear={handleClear}
+      onSetClusterCover={draftActions.setCover}
       onPreview={previewDraft}
       onCommit={applyDraft}
       onUndo={handleUndo}
@@ -653,6 +674,7 @@ function ThemeLightApp(): JSX.Element {
             >
               <PhotoTray
                 draft={draft}
+                onCommand={draftActions.trayCommand}
                 selectedPhotoId={nav.selectedPhotoId}
                 placingPhotoId={placingPhotoId}
                 highlightIds={justImported}

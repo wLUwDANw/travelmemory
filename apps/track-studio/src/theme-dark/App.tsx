@@ -79,6 +79,7 @@ import { CanvasEditor } from '../editor/CanvasEditor';
 import { gridMapFactory } from '../map/editorMap';
 import { ListEditor } from '../editor/ListEditor';
 import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
+import { useDraftActions } from '../editor/useDraftActions';
 import { demoPhotosForExport, journeyFileJson, signJourneyFile } from './exportJourney';
 import { DEMO_TRIPS, demoToDraft } from '../core/demoSources';
 import {
@@ -864,6 +865,31 @@ function DarkApp(): JSX.Element {
     setDraftHistory((state) => replace(state, next));
   }, []);
 
+  /**
+   * 草稿级动作（清空 / 合并 / 组封面 / 移除）—— 与嵌入版共用同一个 hook。
+   *
+   * `commit` 而不是 `commitFrom`：这些动作没有"拖动前的快照"，一次一条历史正好。
+   */
+  const draftActions = useDraftActions({
+    draft: draftHistory.present,
+    onCommit: (next) => setDraftHistory((state) => commit(state, next)),
+  });
+
+  /** 清空之后要把界面状态一起复位（选中、补坐标、输入草稿、来源名）。 */
+  const handleClear = useCallback((): void => {
+    draftActions.clear();
+    setPlacingPhotoId(null);
+    setPendingPlaceAt(null);
+    setJustImported([]);
+    setToastText(null);
+    setSourceName(null);
+    setNav(createNav());
+    setDemoTrip(null);
+    setPhotos([]);
+    setTransports({});
+    setFitSignal((n) => n + 1);
+  }, [draftActions]);
+
   const handleUndo = useCallback(() => setDraftHistory(undo), []);
   const handleRedo = useCallback(() => setDraftHistory(redo), []);
 
@@ -1198,6 +1224,8 @@ function DarkApp(): JSX.Element {
           onPlacePhotoAt={(photoId, lat, lng) =>
             applyDraft(setPhotoLocation(draft, photoId, lat, lng))
           }
+          onClear={handleClear}
+          onSetClusterCover={draftActions.setCover}
           onPickPhotoAt={(lat, lng) => {
             // "在此处补坐标"：记住这个点，打开托盘让用户挑一张照片
             setPendingPlaceAt({ lat, lng });
@@ -1252,6 +1280,7 @@ function DarkApp(): JSX.Element {
                 >
                   <PhotoTray
                     draft={draft}
+                    onCommand={draftActions.trayCommand}
                     selectedPhotoId={nav.selectedPhotoId}
                     placingPhotoId={placingPhotoId}
                     highlightIds={justImported}

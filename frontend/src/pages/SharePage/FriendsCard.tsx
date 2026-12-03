@@ -14,6 +14,8 @@
  */
 
 import { useState } from 'react';
+
+import { clearDraftKey, readDraft, writeDraft } from './formDrafts';
 import { Trash2, UserPlus } from 'lucide-react';
 
 import { Badge } from '../../components/ui/badge';
@@ -51,15 +53,19 @@ export interface FriendsCardProps {
 }
 
 export function FriendsCard({ friends, ownPubHex, onChanged }: FriendsCardProps) {
-  const [pubkeyInput, setPubkeyInput] = useState('');
-  const [nameInput, setNameInput] = useState('');
+  // 初值来自模块级草稿：关掉信物面板再打开，半截公钥/备注还在
+  const [pubkeyInput, setPubkeyInput] = useState(() => readDraft('friend-pubkey'));
+  const [nameInput, setNameInput] = useState(() => readDraft('friend-name'));
 
   const handleAdd = () => {
     try {
       const friend = addFriend({ pubkey: pubkeyInput, name: nameInput }, ownPubHex);
       // 只在成功时清空 —— 失败多半是公钥抄错一两位，清掉等于让用户重抄一整串
+      // 提交成功才清：失败时用户不用重填一遍公钥
       setPubkeyInput('');
       setNameInput('');
+      clearDraftKey('friend-pubkey');
+      clearDraftKey('friend-name');
       onChanged();
       toast({
         variant: 'success',
@@ -104,7 +110,10 @@ export function FriendsCard({ friends, ownPubHex, onChanged }: FriendsCardProps)
             <Input
               id="friend-pubkey"
               value={pubkeyInput}
-              onChange={(event) => setPubkeyInput(event.target.value)}
+              onChange={(event) => {
+                setPubkeyInput(event.target.value);
+                writeDraft('friend-pubkey', event.target.value);
+              }}
               placeholder="ed25519:..."
               spellCheck={false}
               autoComplete="off"
@@ -116,7 +125,10 @@ export function FriendsCard({ friends, ownPubHex, onChanged }: FriendsCardProps)
             <Input
               id="friend-name"
               value={nameInput}
-              onChange={(event) => setNameInput(event.target.value)}
+              onChange={(event) => {
+                setNameInput(event.target.value);
+                writeDraft('friend-name', event.target.value);
+              }}
               placeholder="留空则用默认名"
               autoComplete="off"
             />
