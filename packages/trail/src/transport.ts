@@ -23,13 +23,25 @@
  * 所以「短于站点合并阈值的路段」一律继承上一段的交通工具（见 `journey.ts`）。
  */
 
-/** 交通工具。刻意只留 4 种：再多就没人分得清线型了。 */
-export type TransportMode = 'drive' | 'train' | 'flight' | 'walk';
+/** 交通工具（阶段 22 重构版：六种）。
+ *
+ * 为什么从 4 种加到 6 种：积木式编辑器里"一段轨迹"是用户显式选的，
+ * 缺了公交/大巴，用户只能拿自驾或火车凑 —— 线型表达的是"怎么走的"，
+ * 凑出来的结果是错的。六种仍能靠"颜色 + 虚线节拍"两两分辨（有单测锁住）。
+ */
+export type TransportMode = 'drive' | 'bus' | 'coach' | 'train' | 'flight' | 'walk';
 
 /** 默认交通工具（旧数据没有这个字段时用它）。 */
 export const DEFAULT_TRANSPORT: TransportMode = 'drive';
 
-export const TRANSPORT_MODES: readonly TransportMode[] = ['drive', 'train', 'flight', 'walk'];
+export const TRANSPORT_MODES: readonly TransportMode[] = [
+  'drive',
+  'bus',
+  'coach',
+  'train',
+  'flight',
+  'walk',
+];
 
 export interface TransportStyle {
   /** 设置面板与播放器里的中文名 */
@@ -54,6 +66,22 @@ export const TRANSPORT_STYLE: Record<TransportMode, TransportStyle> = {
     colorDim: 'rgba(125,211,252,0.20)',
     dash: [],
     width: 1.6,
+  },
+  bus: {
+    label: '公交',
+    hint: '短虚线 · 蓝色',
+    color: '#bfdbfe',
+    colorDim: 'rgba(96,165,250,0.26)',
+    dash: [6, 4],
+    width: 1.5,
+  },
+  coach: {
+    label: '大巴',
+    hint: '长虚线 · 橙色',
+    color: '#fed7aa',
+    colorDim: 'rgba(251,146,60,0.28)',
+    dash: [12, 5],
+    width: 1.7,
   },
   train: {
     label: '火车',

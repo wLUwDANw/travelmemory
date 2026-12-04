@@ -44,43 +44,45 @@ async function render(): Promise<void> {
 }
 
 describe('light App —— 嵌入版进编辑器', () => {
-  it('进来直接是地图版编辑器（不是首页）', async () => {
+  it('进来直接是积木编辑器（不是首页，也不是画布）', async () => {
     await render();
     expect(container.querySelector('.theme-light')).not.toBeNull();
-    expect(container.querySelector('.canvas-editor')).not.toBeNull();
+    expect(container.querySelector('[data-testid="block-editor"]')).not.toBeNull();
+    // 画布时代的地图**不在**编辑器里（只在选点小窗里出现）
+    expect(container.querySelector('.canvas-editor')).toBeNull();
+    expect(container.querySelector('[data-testid="canvas-map"]')).toBeNull();
     // 旧的浅色首页不该再出现：它正是"进去还要自己点一遍"的根源
     expect(container.textContent).not.toContain('把相册里的一天');
   });
 
-  it('没收到主应用照片时：画布空态 + 「正在接收」提示，不拦路', async () => {
+  it('没收到主应用照片时：空态 + 「正在接收」提示，不拦路', async () => {
     await render();
-    expect(container.textContent).toContain('这张旅程还是空的');
+    expect(container.querySelector('[data-testid="block-empty"]')).not.toBeNull();
+    expect(container.textContent).toContain('还没有地点');
     expect(container.textContent).toContain('正在接收主应用的照片');
-    // 空态里必须给"加照片"的按钮，否则用户只能干等
+    // 空态里必须给"加照片"与"加地点"两条出口，否则用户只能干等
     expect(container.querySelector('[data-action="add-photos"]')).not.toBeNull();
+    expect(container.querySelector('[data-action="add-place"]')).not.toBeNull();
   });
 
-  it('文字版是抽屉：打开 → 关掉 → 回到地图，站点一个不少', async () => {
+  it('＋ 地点 → 小窗选点 → 取消：块留下但明确标「未定位」', async () => {
     await render();
-
-    const toList = container.querySelector<HTMLElement>('[data-view-switch="list"]');
-    expect(toList).not.toBeNull();
     await act(async () => {
-      fireEvent.click(toList!);
+      fireEvent.click(container.querySelector<HTMLElement>('[data-action="add-place"]')!);
     });
-    // 抽屉出现，地图仍在底层（不是整页替换）
-    expect(container.querySelector('[data-testid="list-drawer"]')).not.toBeNull();
-    expect(container.querySelector('.editor')).not.toBeNull();
-    expect(container.querySelector('.canvas-editor')).not.toBeNull();
-
-    const close = container.querySelector<HTMLElement>(
-      '[data-testid="list-drawer"] .fl-icon-btn',
-    );
+    expect(container.querySelector('[data-testid="coords-picker"]')).not.toBeNull();
     await act(async () => {
-      fireEvent.click(close!);
+      fireEvent.click(container.querySelector<HTMLElement>('[data-action="cancel-coords"]')!);
     });
-    expect(container.querySelector('[data-testid="list-drawer"]')).toBeNull();
-    expect(container.querySelector('.canvas-editor')).not.toBeNull();
+    expect(container.querySelector('[data-testid="coords-picker"]')).toBeNull();
+    // 块已经加进去了（用户看得到它落在哪），但没坐标 —— 不会偷偷替它编一个位置
+    expect(container.querySelectorAll('[data-testid="block-place"]')).toHaveLength(1);
+    expect(container.textContent).toContain('未定位');
+    // 校验会把"没坐标"报成要修的问题，而不是让它混过去
+    await act(async () => {
+      fireEvent.click(container.querySelector<HTMLElement>('[data-action="validate"]')!);
+    });
+    expect(container.querySelector('[data-issue-code="unplaced"]')).not.toBeNull();
   });
 
   it('照片托盘是抽屉：能从底部 dock 打开，未定位照片标「待定位」', async () => {
@@ -91,6 +93,8 @@ describe('light App —— 嵌入版进编辑器', () => {
       fireEvent.click(tray!);
     });
     expect(container.querySelector('[data-testid="photo-tray-drawer"]')).not.toBeNull();
+    // 抽屉盖在编辑器之上，编辑器还在（不是整页替换）
+    expect(container.querySelector('[data-testid="block-editor"]')).not.toBeNull();
   });
 
   it('左上角有返回块（栈空时是"退出"，不是把自己退到空白页）', async () => {

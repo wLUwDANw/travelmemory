@@ -25,7 +25,12 @@
  */
 
 import { mercX, mercY } from '@travelmemory/geo';
-import { TRANSPORT_STYLE, type Projection, type TransportMode } from '@travelmemory/trail';
+import {
+  DEFAULT_TRANSPORT,
+  TRANSPORT_STYLE,
+  type Projection,
+  type TransportMode,
+} from '@travelmemory/trail';
 
 import { stopCoordinate, type EditableJourney } from './editorModel';
 
@@ -151,7 +156,10 @@ export function planJourneyImage(
   for (let i = 0; i < placed.length - 1; i += 1) {
     const from = stops[i];
     const to = stops[i + 1];
-    const style = TRANSPORT_STYLE[placed[i].stop.transportToNext];
+    // `null` = 缺一段轨迹；静态图不画"缺的线"会留下一个说不清的断层，
+    // 所以退回默认样式（校验会在生成前拦住这种草稿）。
+    const mode = placed[i].stop.transportToNext ?? DEFAULT_TRANSPORT;
+    const style = TRANSPORT_STYLE[mode];
     lines.push({
       x1: from.x,
       y1: from.y,
@@ -159,7 +167,7 @@ export function planJourneyImage(
       y2: to.y,
       color: style.color,
       dash: style.dash,
-      transport: placed[i].stop.transportToNext,
+      transport: mode,
     });
   }
 

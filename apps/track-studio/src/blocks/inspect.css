@@ -1,0 +1,128 @@
+/** 悬浮信息卡（阶段 22 重构版 §8）——三处共用同一份。
+ *
+ * 12px 圆角、1px 边框、轻投影、8px 栅格、坐标等宽：这些数字是"看起来是同一个
+ * 组件"的全部依据，改这里就是改三处。
+ */
+
+.inspect-popover {
+  position: fixed;
+  z-index: 70;
+  width: 220px;
+  padding: 8px 10px;
+  border: 1px solid var(--ed-line);
+  border-radius: 12px;
+  background: var(--ed-marker-bg);
+  box-shadow: 0 10px 28px rgb(2 6 14 / 0.32);
+  backdrop-filter: blur(10px);
+  /* 卡片是"看"的，不是"点"的：永远不吃指针事件，否则会挡住下面的积木 */
+  pointer-events: none;
+}
+
+.inspect-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ed-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspect-subtitle {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ed-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspect-detail {
+  margin: 4px 0 0;
+  font-size: 10px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
+  color: var(--ed-muted);
+}
+
+/* ── 无字胶囊（地图 / 预览） ─────────────────────────────────── */
+
+.capsule {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 2px solid var(--ed-marker-bg);
+  box-shadow: 0 6px 16px rgb(15 23 42 / 0.28);
+  cursor: pointer;
+  overflow: visible;
+}
+
+.capsule img,
+.capsule-blank {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 8px;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+.capsule-blank {
+  background: repeating-linear-gradient(
+    45deg,
+    transparent,
+    transparent 6px,
+    var(--ed-line) 6px,
+    var(--ed-line) 7px
+  );
+}
+
+/* 照片胶囊：圆角矩形（不是圆）—— 圆角矩形更像"一张照片" */
+.capsule--photo {
+  width: 52px;
+  height: 52px;
+  border-radius: 10px;
+}
+
+/* 虚拟点：边长约照片的一半（面积约 1/4），无字 */
+.capsule--virtual {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--ed-accent);
+  background: var(--ed-marker-bg);
+}
+
+.capsule--half {
+  width: 26px;
+  height: 26px;
+}
+
+.capsule.is-active {
+  border-color: var(--ed-accent);
+  box-shadow: 0 0 0 3px var(--ed-accent-soft), 0 6px 16px rgb(15 23 42 / 0.28);
+}
+
+/* 多张照片：一个圆点，不写数字（数字在悬浮卡里说） */
+.capsule-dot {
+  position: absolute;
+  right: -3px;
+  top: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ed-accent);
+  border: 2px solid var(--ed-marker-bg);
+}
+
+/* 虚拟点胶囊的 SVG 按半尺寸画 */
+.capsule--virtual svg {
+  width: 14px;
+  height: 14px;
+}

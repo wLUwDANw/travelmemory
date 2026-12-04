@@ -50,7 +50,8 @@ describe('normalizeTransport', () => {
 });
 
 describe('TRANSPORT_STYLE', () => {
-  it('四种交通工具的线型互不相同（否则演示里看不出区别）', () => {
+  it('六种交通工具的线型互不相同（否则演示里看不出区别）', () => {
+    expect(TRANSPORT_MODES).toHaveLength(6);
     const signatures = TRANSPORT_MODES.map((m) => {
       const s = TRANSPORT_STYLE[m];
       return `${s.color}|${s.dash.join(',')}|${s.width}`;

@@ -75,7 +75,9 @@ import {
   undo,
   type HistoryState,
 } from '../core/editorHistory';
-import { CanvasEditor } from '../editor/CanvasEditor';
+import { BlockEditor } from '../blocks/BlockEditor';
+import { StillPreview } from '../blocks/StillPreview';
+import { addPhotosToBlock } from '../blocks/model';
 import type { FitSignal } from '../editor/canvasGeometry';
 import { gridMapFactory } from '../map/editorMap';
 import { ListEditor } from '../editor/ListEditor';
@@ -602,6 +604,10 @@ function DarkApp(): JSX.Element {
    * 草稿变化**不再**触发 fit —— 那是"放一张照片视图就突然放大"的根因。
    */
   const [fitSignal, setFitSignal] = useState<FitSignal>({ seq: 0, reason: 'initial-mount' });
+  /** 效果图预览（阶段 22 重构版）：先看再存，与"直接生成"共用一份指令表。 */
+  const [stillOpen, setStillOpen] = useState(false);
+  /** 点了"给这一块加照片"之后，文件选择器回来要把照片挂到哪一块。 */
+  const photoTargetRef = useRef<string | null>(null);
   /** 显式 fit 的唯一出口：每个调用点都必须说清"为什么现在要动视野"。 */
   const requestFit = useCallback((reason: FitSignal['reason']) => {
     setFitSignal((prev) => ({ seq: prev.seq + 1, reason }));
@@ -772,7 +778,14 @@ function DarkApp(): JSX.Element {
       setPhotos((prev) => [...prev, ...picked]);
       // **必须折进草稿**：阶段 22 这里只写了 `photos` 状态，而编辑器读的是草稿 ——
       // 于是"导入成功但地图上什么都没有"（用户报的"独立端口添加图片之后找不到"）。
-      setDraftHistory((state) => commit(state, appendPhotos(state.present, picked)));
+      const target = photoTargetRef.current;
+      photoTargetRef.current = null;
+      setDraftHistory((state) =>
+        commit(
+          state,
+          target ? addPhotosToBlock(state.present, target, picked) : appendPhotos(state.present, picked),
+        ),
+      );
       setDraftActive(true);
       setJustImported(picked.map((photo) => photo.id));
       setToastText(`已导入 ${picked.length} 张照片，已在照片托盘中显示`);
@@ -788,7 +801,8 @@ function DarkApp(): JSX.Element {
     }
   }, []);
 
-  const handlePickFiles = useCallback(() => {
+  const handlePickFiles = useCallback((targetStopId?: string | null) => {
+    photoTargetRef.current = targetStopId ?? null;
     fileInputRef.current?.click();
   }, []);
 
@@ -1204,8 +1218,14 @@ function DarkApp(): JSX.Element {
 
     return (
       <>
-        <CanvasEditor
+        <BlockEditor
           draft={draft}
+          tone="dark"
+          onPreviewImage={() => setStillOpen(true)}
+          onGenerateImage={() => void handleExportImage()}
+          onPreviewPlay={goPlay}
+          onGeneratePlay={goPlay}
+          onAddPhotos={(stopId) => handlePickFiles(stopId)}
           onPreview={previewDraft}
           onCommit={applyDraft}
           onUndo={handleUndo}
@@ -1225,7 +1245,6 @@ function DarkApp(): JSX.Element {
           placingPhotoId={placingPhotoId}
           onPlacePhoto={handlePlacePhoto}
           onCancelPlacing={() => setPlacingPhotoId(null)}
-          onAddPhotos={handlePickFiles}
           onLocatePhoto={(photoId) => {
             setPendingPlaceAt(null);
             setPlacingPhotoId(photoId);
@@ -1330,6 +1349,15 @@ function DarkApp(): JSX.Element {
           multiple
           onChange={handleFileInput}
           style={{ display: 'none' }}
+        />
+        <StillPreview
+          open={stillOpen}
+          draft={draft}
+          onClose={() => setStillOpen(false)}
+          onSave={(blob) => {
+            downloadBlob(blob, 'journey-guide.png');
+            setStillOpen(false);
+          }}
         />
       </>
     );

@@ -119,6 +119,19 @@ export interface EditablePhoto {
   backendPhotoId?: string;
 }
 
+/** 积木类型（阶段 22 重构版）：地点积木 / 虚拟点积木。 */
+export type BlockKind = 'place' | 'virtual';
+
+/** 虚拟点的用途（图标注册表的 key 与它一一对应）。 */
+export type VirtualType =
+  | 'fuel'
+  | 'lodging'
+  | 'meal'
+  | 'parking'
+  | 'sight'
+  | 'stopover'
+  | 'other';
+
 export interface EditableStop {
   id: string;
   name: string;
@@ -132,8 +145,22 @@ export interface EditableStop {
   /** 画布上手动放的站点（WGS84）。存在时**优先于**照片自带坐标。 */
   manualLat?: number;
   manualLng?: number;
-  /** 从这一站到下一站怎么走。站内多张照片不会各写一遍（见 `draftToTrailPhotos`）。 */
-  transportToNext: TransportMode;
+  /**
+   * 从这一站到下一站怎么走。
+   *
+   * - `undefined`：旧数据，按自驾处理（`ensureTransportDefaults` 会补）；
+   * - `null`：**这里缺一段轨迹**（重构版的新语义）。校验报 `missing-transport`，
+   *   预览与生成都会被拦住 —— 不偷偷回填成自驾，否则用户永远发现不了少了一段。
+   */
+  transportToNext: TransportMode | null;
+  /** 这一块是地点还是虚拟点（缺省 = `place`，兼容旧草稿）。 */
+  blockKind?: BlockKind;
+  /** 地点的展示语义：真实地点 / 游玩点。只影响文案，不影响逻辑。 */
+  placeLabel?: 'real' | 'play';
+  /** 虚拟点的图标 key（与 `blocks/icons.tsx` 的注册表一致）。 */
+  virtualType?: VirtualType;
+  /** 虚拟点的一行补充（用户的纯文本，不拼 HTML）。 */
+  note?: string;
   /**
    * 用户**手动**归组的标记（阶段 21）。同值且 ≥2 个成员的站点组成一个手动组。
    *
@@ -442,9 +469,12 @@ export function trailPhotoReport(draft: EditableJourney): TrailPhotoReport {
       });
     }
 
-    // 离站那一段的交通方式挂在"这一站最后一张能上线的照片"上
+    // 离站那一段的交通方式挂在"这一站最后一张能上线的照片"上。
+    // 重构版允许 `null`（这里缺一段轨迹）：导出给播放器时只能给一个具体值，
+    // 校验会在预览前拦住它，所以这里退回默认值不会产生"看起来对、其实错"的轨迹。
     if (placed.length > 0) {
-      placed[placed.length - 1].transportToNext = stop.transportToNext;
+      placed[placed.length - 1].transportToNext =
+        stop.transportToNext ?? DEFAULT_TRANSPORT;
     }
     photos.push(...placed);
   });
@@ -567,7 +597,7 @@ export function removePhoto(draft: EditableJourney, photoId: string): EditableJo
 export function setTransport(
   draft: EditableJourney,
   stopId: string,
-  transport: TransportMode,
+  transport: TransportMode | null,
 ): EditableJourney {
   return mapStop(draft, stopId, (stop) =>
     stop.transportToNext === transport ? stop : { ...stop, transportToNext: transport },
@@ -892,7 +922,9 @@ export function removePhotoFromDraft(draft: EditableJourney, photoId: string): E
 export function ensureTransportDefaults(draft: EditableJourney): EditableJourney {
   let changed = false;
   const stops = draft.stops.map((stop) => {
-    if (stop.transportToNext && stop.transportToNext !== undefined) return stop;
+    // 阶段 22 重构版：**只补 `undefined`**。`null` 是用户显式留的空位
+    // （"这里缺一段轨迹"），补成自驾就把一条校验错误悄悄抹掉了。
+    if (stop.transportToNext !== undefined) return stop;
     changed = true;
     return { ...stop, transportToNext: DEFAULT_TRANSPORT };
   });

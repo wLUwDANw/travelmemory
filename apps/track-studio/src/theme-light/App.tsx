@@ -72,7 +72,10 @@ import {
   undo,
   type HistoryState,
 } from '../core/editorHistory';
-import { CanvasEditor } from '../editor/CanvasEditor';
+import { BlockEditor } from '../blocks/BlockEditor';
+import { StillPreview } from '../blocks/StillPreview';
+import { addPhotosToBlock } from '../blocks/model';
+import { exportJourneyPng } from '../core/imageExport';
 import type { FitSignal } from '../editor/canvasGeometry';
 import { createTilesEditorMap } from '../online/tilesMap';
 import { ListEditor } from '../editor/ListEditor';
@@ -103,6 +106,15 @@ type Mode = 'edit' | 'play' | 'done';
 
 /** 导出/播放时用的旅程标题。track-studio 不采集标题（那是 TrailShare 的事）。 */
 const JOURNEY_TITLE = '我的旅程';
+
+/**
+ * 效果图的省界注入点。
+ *
+ * 嵌入版没有省界数据文件（那是主应用的资产，小应用不打包它），
+ * 所以这里留空 —— 效果图只有底色 + 轨迹 + 缩略图。**不是"忘了接"**，
+ * 写在这里是为了让下一个人一眼看到这个缺口在哪。
+ */
+const drawOutline = undefined;
 
 /**
  * 浅色（嵌入版）界面主体。
@@ -142,6 +154,10 @@ function ThemeLightApp(): JSX.Element {
   }, []);
   /** 一行临时提示。 */
   const [toastText, setToastText] = useState<string | null>(null);
+  /** 效果图预览（阶段 22 重构版）。 */
+  const [stillOpen, setStillOpen] = useState(false);
+  /** 托盘里点了"补全坐标"的那张：交给块编辑器打开它所在块的小窗。 */
+  const [locatePhotoId, setLocatePhotoId] = useState<string | null>(null);
   /** 刚导入/刚收到的照片：托盘置顶 + "刚刚导入"角标。 */
   const [justImported, setJustImported] = useState<string[]>([]);
   /** 当前来源显示名。 */
@@ -339,9 +355,16 @@ function ThemeLightApp(): JSX.Element {
 
   /* ── 加照片 ───────────────────────────────────────────────── */
 
-  const addPhotos = useCallback((picked: readonly SystemPhoto[]) => {
+  const addPhotos = useCallback((picked: readonly SystemPhoto[], targetStopId?: string | null) => {
     if (picked.length === 0) return;
-    setHistory((state) => commit(state, appendPhotos(state.present, picked)));
+    setHistory((state) =>
+      commit(
+        state,
+        targetStopId
+          ? addPhotosToBlock(state.present, targetStopId, picked)
+          : appendPhotos(state.present, picked),
+      ),
+    );
     setInitReceived(true);
     setJustImported(picked.map((photo) => photo.id));
     setToastText(`已导入 ${picked.length} 张照片，已在照片托盘中显示`);
@@ -350,11 +373,11 @@ function ThemeLightApp(): JSX.Element {
     requestFit('import-with-coords');
   }, [requestFit]);
 
-  const handlePickFiles = useCallback(async (): Promise<void> => {
+  const handlePickFiles = useCallback(async (targetStopId?: string | null): Promise<void> => {
     setError(null);
     setBusy(true);
     try {
-      addPhotos(await pickFromSystem());
+      addPhotos(await pickFromSystem(), targetStopId ?? null);
     } catch {
       setError('读取照片失败。请重试，或换一个浏览器。');
     } finally {
@@ -369,7 +392,7 @@ function ThemeLightApp(): JSX.Element {
    * 主应用没传照片或没启用时退回本机文件选择器 —— 两条路都要能走通，
    * 否则"主应用相册空"会变成"完全加不了照片"。
    */
-  const handleAddPhotos = useCallback(async (): Promise<void> => {
+  const handleAddPhotos = useCallback(async (targetStopId?: string | null): Promise<void> => {
     if (embedded) {
       setError(null);
       const library = createLibrarySource();
@@ -377,7 +400,7 @@ function ThemeLightApp(): JSX.Element {
         try {
           const picked = await library.pick();
           if (picked.length > 0) {
-            addPhotos(picked);
+            addPhotos(picked, targetStopId ?? null);
             return;
           }
         } catch (caught) {
@@ -386,7 +409,7 @@ function ThemeLightApp(): JSX.Element {
         }
       }
     }
-    await handlePickFiles();
+    await handlePickFiles(targetStopId);
   }, [embedded, addPhotos, handlePickFiles]);
 
   /* ── 轨迹构建 ─────────────────────────────────────────────── */
@@ -407,6 +430,21 @@ function ThemeLightApp(): JSX.Element {
       photos: trailPhotos,
     });
   }, [mode, trailPhotos, locatedCount, draft.title]);
+
+  /**
+   * 生成效果图（直接下载）。
+   *
+   * 与预览共用 `exportJourneyPng` 的同一份指令表 —— 预览好看、导出变形这种事
+   * 只可能发生在"两条绘制路径"的实现里。
+   */
+  const handleExportStill = useCallback(async (): Promise<void> => {
+    const result = await exportJourneyPng(draft, { drawOutline });
+    if (!result) {
+      setError('还没有带坐标的地点，先选点再生成效果图。');
+      return;
+    }
+    downloadBlob(result.blob, result.filename);
+  }, [draft, drawOutline]);
 
   /* ── 页面流转 ─────────────────────────────────────────────── */
 
@@ -630,16 +668,28 @@ function ThemeLightApp(): JSX.Element {
   const shared = {
     draft,
     skippedCount,
-    tone: 'light' as const,
-    onAddPhotos: () => void handleAddPhotos(),
     notice,
     scopeChoice: draft.viewScopeOverride ?? ('auto' as const),
     onScopeChoiceChange: handleScopeChoice,
   };
 
   return (
-    <CanvasEditor
+    <>
+    <BlockEditor
       {...shared}
+      tone="light"
+      onPreviewImage={() => setStillOpen(true)}
+      onGenerateImage={() => void handleExportStill()}
+      onPreviewPlay={handleGenerate}
+      onGeneratePlay={handleGenerate}
+      onAddPhotos={(stopId) => void handleAddPhotos(stopId)}
+      onBlockLocated={(stopId, lat, lng) => {
+        const stop = history.present.stops.find((item) => item.id === stopId);
+        // 块的位置变了 = 这块里每张照片的位置也变了；只有主库照片会真的发出去
+        for (const photo of stop?.photos ?? []) announceCoordinate(photo.id, lat, lng);
+      }}
+      locatePhotoId={locatePhotoId}
+      onLocateHandled={() => setLocatePhotoId(null)}
       mapFactory={createTilesEditorMap}
       fitSignal={fitSignal}
       toast={toastText}
@@ -746,7 +796,7 @@ function ThemeLightApp(): JSX.Element {
                 onSelect={(photoId) => setNav((state) => setSelectedPhoto(state, photoId))}
                 onLocate={(photoId) => {
                   setPendingPlaceAt(null);
-                  setPlacingPhotoId(photoId);
+                  setLocatePhotoId(photoId);
                 }}
                 onAddPhotos={() => void handleAddPhotos()}
               />
@@ -755,6 +805,17 @@ function ThemeLightApp(): JSX.Element {
         </>
       }
     />
+    <StillPreview
+      open={stillOpen}
+      draft={draft}
+      drawOutline={drawOutline}
+      onClose={() => setStillOpen(false)}
+      onSave={(blob) => {
+        downloadBlob(blob, 'journey-guide.png');
+        setStillOpen(false);
+      }}
+    />
+    </>
   );
 }
 

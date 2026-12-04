@@ -1,0 +1,122 @@
+/** 小窗选点（阶段 22 重构版 §7）。
+ *
+ * 手机上贴底（拇指够得着）、桌面上居中；高度上限用 `dvh`，因为手机上
+ * 地址栏收起/展开会让 `vh` 算错 —— 那是"按钮被藏到屏幕外"的经典原因。
+ */
+
+.coords-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.coords-scrim {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: rgb(2 6 14 / 0.52);
+  cursor: default;
+}
+
+.coords-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(460px, 100%);
+  max-height: min(86dvh, 720px);
+  padding: 14px;
+  overflow: hidden;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line);
+  border-radius: 18px;
+  box-shadow: 0 24px 60px rgb(2 6 14 / 0.45);
+}
+
+.coords-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.coords-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.coords-sub {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ed-muted);
+}
+
+/* 地图窗口：固定比例，保证"看得到一片区域"而不是一条缝 */
+.coords-map {
+  position: relative;
+  width: 100%;
+  height: min(46dvh, 320px);
+  min-height: 180px;
+  /* 不参与收缩：flex 容器里 `height` 会被压到 min-height（实测只剩 180px 高的一条） */
+  flex: 0 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--ed-line);
+  border-radius: 12px;
+  background: var(--ed-bg);
+}
+
+.coords-manual {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.coords-label {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--ed-muted);
+}
+
+.coords-error {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ed-danger);
+}
+
+.coords-current {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ed-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.coords-panel .btn-ghost {
+  align-self: flex-end;
+}
+
+@media (max-width: 560px) {
+  .coords-layer {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .coords-panel {
+    width: 100%;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom));
+  }
+}

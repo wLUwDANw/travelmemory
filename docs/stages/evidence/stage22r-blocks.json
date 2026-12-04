@@ -1,0 +1,77 @@
+{
+  "emptyState": "还没有地点先加一个地点积木，再往里放照片；地点之间会自动留出一段轨迹。＋ 地点加照片＋ 虚拟点",
+  "draft": "4 站（3 地点 + 1 虚拟点）/ 3 段轨迹，全部有效；校验那一步再手动清掉一段",
+  "stats": {
+    "places": 3,
+    "virtuals": 1,
+    "routes": 3,
+    "routeOptions": 7,
+    "dockActions": [
+      "move-up",
+      "move-down",
+      "rename-block",
+      "add-photos",
+      "locate-block",
+      "remove-block",
+      "clear-route",
+      "move-up",
+      "move-down",
+      "rename-block",
+      "add-photos",
+      "locate-block",
+      "remove-block",
+      "clear-route",
+      "move-up",
+      "move-down",
+      "edit-virtual",
+      "locate-block",
+      "remove-block",
+      "clear-route",
+      "move-up",
+      "move-down",
+      "rename-block",
+      "add-photos",
+      "locate-block",
+      "remove-block",
+      "undo",
+      "redo",
+      "clear",
+      "add-place",
+      "add-virtual",
+      "validate",
+      "photo-tray",
+      "preview-image",
+      "generate-image",
+      "preview-play",
+      "generate-play"
+    ],
+    "hasCanvas": 0,
+    "mapCards": 0
+  },
+  "lift": {
+    "gapsWhileLifting": 5,
+    "expectedGaps": "点数 + 1（3 地点 + 1 虚拟点 = 5 个缝）"
+  },
+  "coordsPicker": {
+    "pickerOpen": true,
+    "mapInsidePicker": true,
+    "pickerClosed": true
+  },
+  "validation": {
+    "codes": [
+      "missing-transport"
+    ],
+    "text": "1 个问题要修收起要修这一段还没选交通方式（显示为\"待补轨迹\"）。"
+  },
+  "still": {
+    "open": true,
+    "hotspots": 4,
+    "canvas": {
+      "w": 1600,
+      "h": 1000
+    },
+    "title": "赛里木湖环线"
+  },
+  "note": "主编辑区没有地图：hasCanvas/mapCards 只在选点小窗打开时才会出现",
+  "capturedAt": "2026-12-04T16:50:07.440Z"
+}

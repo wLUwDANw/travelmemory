@@ -87,20 +87,27 @@ async function handshake(): Promise<void> {
   });
 }
 
-function mapCanvas(): HTMLCanvasElement {
-  return container.querySelector<HTMLCanvasElement>('.canvas-map canvas')!;
-}
-
-/** 右键空白 → 添加照片站点 → 选一张没定位的照片 → 写坐标。 */
+/**
+ * 给"这张照片所在的那一块"选一个位置。
+ *
+ * 块编辑器里坐标挂在**块**上（照片没有独立落点），所以路径是
+ * 块卡 → 选点 → 小窗 → 手填坐标（不依赖 canvas，jsdom 也能跑）。
+ */
 async function placePhoto(photoId: string): Promise<void> {
+  const card = container.querySelector<HTMLElement>(
+    `[data-testid="block-place"][data-photo-ids~="${photoId}"]`,
+  );
+  expect(card).not.toBeNull();
   await act(async () => {
-    fireEvent.contextMenu(mapCanvas(), { clientX: 700, clientY: 420, bubbles: true, cancelable: true });
+    card!.querySelector<HTMLElement>('[data-action="locate-block"]')?.click();
+  });
+  const input = container.querySelector<HTMLInputElement>('[data-testid="coords-input"]');
+  expect(input).not.toBeNull();
+  await act(async () => {
+    fireEvent.change(input!, { target: { value: '30.25, 120.15' } });
   });
   await act(async () => {
-    container.querySelector<HTMLElement>('[data-context-action="add-photo-stop"]')?.click();
-  });
-  await act(async () => {
-    container.querySelector<HTMLElement>(`[data-context-photo="${photoId}"]`)?.click();
+    container.querySelector<HTMLElement>('[data-action="apply-coords"]')?.click();
   });
 }
 

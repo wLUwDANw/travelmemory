@@ -1,0 +1,120 @@
+/** 效果图预览（阶段 22 重构版 §9）。一张图 + 一层热点，不加别的。 */
+
+.still-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.still-scrim {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: rgb(2 6 14 / 0.72);
+  cursor: default;
+}
+
+.still-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(1080px, 100%);
+  max-height: calc(100dvh - 32px);
+  padding: 12px;
+  overflow: hidden;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line);
+  border-radius: 16px;
+  box-shadow: 0 28px 72px rgb(2 6 14 / 0.5);
+}
+
+.still-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.still-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.still-sub {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--ed-muted);
+}
+
+/* 画布按比例缩放：宽度铺满、高度自适应，永远不出滚动条 */
+.still-canvas-wrap {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--ed-line);
+  border-radius: 12px;
+  background: #070d16;
+}
+
+.still-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* 热点：透明圆，命中半径 28px（手指也够得着） */
+.still-hotspot {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.still-hotspot:focus-visible {
+  outline: 2px solid var(--ed-accent);
+  outline-offset: 2px;
+}
+
+.still-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.still-error {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ed-danger);
+}
+
+.still-empty {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--ed-muted);
+}
+
+@media (max-width: 640px) {
+  .still-layer {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .still-panel {
+    width: 100%;
+    border-radius: 16px 16px 0 0;
+  }
+}

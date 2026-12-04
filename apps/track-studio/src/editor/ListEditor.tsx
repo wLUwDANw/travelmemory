@@ -358,7 +358,7 @@ export function ListEditor({
                     <span className="editor-transport-label">到下一站</span>
                     <select
                       className="transport-select"
-                      value={stop.transportToNext}
+                      value={stop.transportToNext ?? ''}
                       aria-label={`${stop.name} 到下一站的交通方式`}
                       onChange={(event) =>
                         onChange(

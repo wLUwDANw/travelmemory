@@ -534,9 +534,10 @@ export function CanvasEditor({
   const transportOf = (item: (typeof items)[number]): TransportMode => {
     if (item.kind === 'cluster') {
       const last = item.cluster.members[item.cluster.members.length - 1];
-      return last ? last.transportToNext : 'drive';
+      return last ? (last.transportToNext ?? 'drive') : 'drive';
     }
-    return item.stop.transportToNext;
+    // legacy 画布不表达"缺一段轨迹"：空位在这里按自驾显示
+    return item.stop.transportToNext ?? 'drive';
   };
   const coverOfCluster = (cluster: ScopeCluster): string | null => {
     // 用户设过"该组封面"就用它；没有才回落到成员里第一张有图的
@@ -1304,7 +1305,7 @@ export function CanvasEditor({
               <select
                 className="transport-select"
                 aria-label="选中站点的交通方式"
-                value={selected.transportToNext}
+                value={selected.transportToNext ?? ''}
                 onChange={(event) =>
                   onCommit(setTransport(draft, selected.id, event.target.value as TransportMode))
                 }

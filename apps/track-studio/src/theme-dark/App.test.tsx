@@ -38,16 +38,17 @@ afterEach(() => {
 });
 
 describe('dark App smoke', () => {
-  it('进来是空白地图（不默认演示），选了演示才有站点、点播放才播放', async () => {
+  it('进来是空积木列表（不默认演示），选了演示才有块、点预览才播放', async () => {
     await act(async () => {
       root.render(<App />);
     });
 
-    // 阶段 22.1：没有封面页，**也没有默认演示** —— 首屏是一张空地图
+    // 阶段 22 重构版：没有封面页、没有默认演示、也没有主编辑地图
     expect(container.querySelector('.theme-dark')).not.toBeNull();
-    expect(container.querySelector('.canvas-editor')).not.toBeNull();
+    expect(container.querySelector('[data-testid="block-editor"]')).not.toBeNull();
+    expect(container.querySelector('.canvas-editor')).toBeNull();
     expect(container.textContent).not.toContain('用演示轨迹开始');
-    expect(container.querySelectorAll('.stop-marker')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="block-place"]')).toHaveLength(0);
 
     // 左上角有返回块，来源选择器在浮层里
     expect(container.querySelector('[data-testid="workspace-back"]')).not.toBeNull();
@@ -62,10 +63,10 @@ describe('dark App smoke', () => {
     await act(async () => {
       demo?.click();
     });
-    expect(container.querySelectorAll('.stop-marker').length).toBeGreaterThan(0);
+    expect(container.querySelectorAll('[data-testid="block-place"]').length).toBeGreaterThan(0);
 
     await act(async () => {
-      container.querySelector<HTMLElement>('[data-action="play"]')?.click();
+      container.querySelector<HTMLElement>('[data-action="preview-play"]')?.click();
     });
 
     // 播放页：时间轴与控制都在
@@ -123,34 +124,21 @@ describe('dark App smoke', () => {
       container.querySelector<HTMLElement>('[data-source-id="demo:jiangnan-watertown"]')?.click();
     });
 
-    // 第一层：照片托盘
+    // 打开照片托盘（一层浮层）
     await act(async () => {
       container.querySelector<HTMLElement>('[data-action="photo-tray"]')?.click();
     });
     expect(container.querySelector('[data-testid="photo-tray-drawer"]')).not.toBeNull();
+    // 抽屉不替换编辑器：积木还在下面
+    expect(container.querySelector('[data-testid="block-editor"]')).not.toBeNull();
 
-    // 第二层：文字版（从 dock 打开，叠在托盘之上）
-    await act(async () => {
-      container.querySelector<HTMLElement>('[data-view-switch="list"]')?.click();
-    });
-    expect(container.querySelector('[data-testid="list-drawer"]')).not.toBeNull();
-    // 两个抽屉同时在：这就是"叠层"，不是替换
-    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).not.toBeNull();
-
-    // 返回一次 → 只关最上面那层
-    await act(async () => {
-      container.querySelector<HTMLElement>('[data-testid="workspace-back"]')?.click();
-    });
-    expect(container.querySelector('[data-testid="list-drawer"]')).toBeNull();
-    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).not.toBeNull();
-
-    // 再返回 → 关掉托盘，回到地图
+    // 返回一次 → 关掉托盘，回到积木列表
     await act(async () => {
       container.querySelector<HTMLElement>('[data-testid="workspace-back"]')?.click();
     });
     expect(container.querySelector('[data-testid="photo-tray-drawer"]')).toBeNull();
-    expect(container.querySelector('.canvas-editor')).not.toBeNull();
-    // 草稿没被返回清空：地图上仍然有站点
-    expect(container.querySelectorAll('.stop-marker').length).toBeGreaterThan(0);
+    expect(container.querySelector('[data-testid="block-editor"]')).not.toBeNull();
+    // 草稿没被返回清空：积木仍然在
+    expect(container.querySelectorAll('[data-testid="block-place"]').length).toBeGreaterThan(0);
   });
 });

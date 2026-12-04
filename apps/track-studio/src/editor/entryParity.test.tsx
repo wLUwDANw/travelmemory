@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-/** 两个入口的**界面一致性**（阶段 22.1 的硬验收项之一）。
+/** 两个入口的**结构一致性**（阶段 22 重构版）。
  *
- * 不比对样式（浅色/深色本来就不同），只比对**可操作的东西**：
- * 同一组按钮、同一个返回块、同一组尺度开关。差一个就意味着
- * "在一个入口里能做到的事，在另一个入口里做不到"。
+ * 重构版把主编辑地图去掉了，所以比对的东西也跟着变：不再比"画布上的按钮"，
+ * 而是比**积木编辑器暴露的操作集合**与**出口按钮**。
  *
- * 差异只允许来自环境：地图 provider、数据源、主题 token、CSP。
+ * 差异仍然只允许来自环境：地图 provider（选点小窗的底图）、数据源、主题 token、CSP。
  */
 
 import { act } from 'react-dom/test-utils';
@@ -34,11 +33,12 @@ afterEach(() => {
 /** 一个入口里"能点的东西"的指纹。 */
 function controlFingerprint(): {
   actions: string[];
-  viewSwitches: string[];
-  scopeChoices: string[];
   hasBack: boolean;
   hasSource: boolean;
-  hasContextMenuTarget: boolean;
+  hasBlockEditor: boolean;
+  hasMainMap: boolean;
+  exportActions: string[];
+  emptyState: boolean;
 } {
   const attr = (selector: string, name: string): string[] =>
     Array.from(container.querySelectorAll(selector))
@@ -48,116 +48,83 @@ function controlFingerprint(): {
 
   return {
     actions: attr('[data-action]', 'data-action'),
-    viewSwitches: attr('[data-view-switch]', 'data-view-switch'),
-    scopeChoices: attr('[data-scope-choice]', 'data-scope-choice'),
     hasBack: container.querySelector('[data-testid="workspace-back"]') !== null,
     hasSource: container.querySelector('[data-testid="source-picker-trigger"]') !== null,
-    // 地图容器存在才可能右键（两个入口都必须能开地图，只是 provider 不同）
-    hasContextMenuTarget: container.querySelector('[data-testid="canvas-map"]') !== null,
+    hasBlockEditor: container.querySelector('[data-testid="block-editor"]') !== null,
+    // 主编辑地图必须**不在**：地图只出现在选点小窗里
+    hasMainMap:
+      container.querySelector('.canvas-editor') !== null ||
+      container.querySelector('[data-testid="canvas-map"]') !== null,
+    exportActions: attr('[data-action^="preview-"], [data-action^="generate-"]', 'data-action'),
+    emptyState: container.querySelector('[data-testid="block-empty"]') !== null,
   };
 }
 
-describe('两个入口的按钮集合一致', () => {
-  it('独立入口与嵌入入口暴露同一组操作', async () => {
-    await act(async () => {
-      root.render(<DarkApp />);
-    });
+async function renderApp(App: () => JSX.Element): Promise<void> {
+  await act(async () => {
+    root.unmount();
+  });
+  root = createRoot(container);
+  await act(async () => {
+    root.render(<App />);
+  });
+}
+
+describe('两个入口的积木编辑器一致', () => {
+  it('独立入口与嵌入入口暴露同一组操作，且都没有主编辑地图', async () => {
+    await renderApp(DarkApp);
     const dark = controlFingerprint();
 
-    await act(async () => {
-      root.unmount();
-    });
-    root = createRoot(container);
-    await act(async () => {
-      root.render(<LightApp />);
-    });
+    await renderApp(LightApp);
     const light = controlFingerprint();
 
+    expect(dark.hasBlockEditor).toBe(true);
+    expect(light.hasBlockEditor).toBe(true);
+    // 主编辑地图在两边都不该出现
+    expect(dark.hasMainMap).toBe(false);
+    expect(light.hasMainMap).toBe(false);
+
     expect(light.actions).toEqual(dark.actions);
-    expect(light.viewSwitches).toEqual(dark.viewSwitches);
-    expect(light.scopeChoices).toEqual(dark.scopeChoices);
     expect(light.hasBack).toBe(dark.hasBack);
     expect(light.hasSource).toBe(dark.hasSource);
-    expect(light.hasContextMenuTarget).toBe(dark.hasContextMenuTarget);
+    expect(light.emptyState).toBe(dark.emptyState);
+    expect(light.exportActions).toEqual(dark.exportActions);
 
-    // 这几项是"必须有"的底线，不依赖两边是否一致
+    // 底线：这几类操作必须在（少一个就意味着某个入口缺能力）
     expect(dark.actions).toEqual(
-      expect.arrayContaining(['play', 'photo-tray', 'undo', 'redo', 'fit-all']),
+      expect.arrayContaining(['undo', 'redo', 'clear', 'add-place', 'add-virtual', 'validate']),
     );
-    expect(dark.scopeChoices).toEqual(['auto', 'macro', 'micro']);
+    expect(dark.exportActions).toEqual([
+      'generate-image',
+      'generate-play',
+      'preview-image',
+      'preview-play',
+    ]);
   });
 
-  it('两个入口的"空白右键菜单"完全一致（含滚动区与移动照片）', async () => {
-    /** 在画布上右键，取菜单里的动作、滚动区与置灰理由。 */
-    const menuFingerprint = (): {
-      actions: Array<string | null>;
-      scrollRegions: string[];
-      moveReason: string | null;
-    } => {
-      const canvas = container.querySelector<HTMLCanvasElement>('.canvas-map canvas')!;
-      act(() => {
-        fireEvent.contextMenu(canvas, {
-          clientX: 700,
-          clientY: 420,
-          bubbles: true,
-          cancelable: true,
-        });
-      });
-      const menu = container.querySelector('[data-testid="context-menu"]')!;
-      const actions = Array.from(menu.querySelectorAll('[data-context-action]')).map((node) =>
-        node.getAttribute('data-context-action'),
-      );
-      return {
-        actions,
-        scrollRegions: Array.from(menu.querySelectorAll('[data-scroll-region]')).map(
-          (node) => node.getAttribute('data-scroll-region') ?? '',
-        ),
-        moveReason: menu
-          .querySelector('[data-context-action="move-photo"]')
-          ?.getAttribute('title') ?? null,
-      };
-    };
-
+  it('两个入口的校验结果一致（空草稿：没有问题）', async () => {
+    await renderApp(DarkApp);
     await act(async () => {
-      root.render(<DarkApp />);
+      container.querySelector<HTMLElement>('[data-action="validate"]')?.click();
     });
-    const dark = menuFingerprint();
-    act(() => {
-      fireEvent.keyDown(window, { key: 'Escape' });
-    });
+    const darkIssues = container.querySelector('[data-testid="block-issues"]')?.textContent ?? '';
 
+    await renderApp(LightApp);
     await act(async () => {
-      root.unmount();
+      container.querySelector<HTMLElement>('[data-action="validate"]')?.click();
     });
-    root = createRoot(container);
-    await act(async () => {
-      root.render(<LightApp />);
-    });
-    const light = menuFingerprint();
+    const lightIssues = container.querySelector('[data-testid="block-issues"]')?.textContent ?? '';
 
-    expect(light.actions).toEqual(dark.actions);
-    expect(light.actions).toContain('move-photo');
-    expect(light.actions?.[light.actions.length - 1]).toBe('cancel');
-    expect(light.scrollRegions).toEqual(dark.scrollRegions);
-    expect(light.scrollRegions).toContain('context-menu');
-    // 空草稿时两边都给同一个拒绝理由（不是"点了没反应"）
-    expect(light.moveReason).toBe(dark.moveReason);
-    expect(dark.moveReason).toContain('照片库为空');
+    expect(darkIssues).toContain('没有发现问题');
+    expect(lightIssues).toContain('没有发现问题');
   });
 
-  it('两个入口都没有顶部工具条（工具栏类名不该出现在 DOM 里）', async () => {
-    await act(async () => {
-      root.render(<DarkApp />);
-    });
-    expect(container.querySelector('.editor-toolbar')).toBeNull();
-
-    await act(async () => {
-      root.unmount();
-    });
-    root = createRoot(container);
-    await act(async () => {
-      root.render(<LightApp />);
-    });
-    expect(container.querySelector('.editor-toolbar')).toBeNull();
+  it('两个入口都没有画布 / 右键画布菜单', async () => {
+    for (const App of [DarkApp, LightApp]) {
+      await renderApp(App);
+      expect(container.querySelector('canvas')).toBeNull();
+      fireEvent.contextMenu(container.querySelector('[data-testid="block-editor"]')!);
+      expect(container.querySelector('[data-testid="context-menu"]')).toBeNull();
+    }
   });
 });
