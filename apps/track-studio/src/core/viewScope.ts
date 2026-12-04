@@ -32,6 +32,8 @@
 import { haversine } from '@travelmemory/geo';
 
 import {
+  coverPhotoOf,
+  clusterCoverPhotoId,
   stopCoordinate,
   type EditableJourney,
   type EditableStop,
@@ -345,6 +347,63 @@ export function visibleItems(view: ScopeView, draft: EditableJourney): ScopeItem
   ];
   items.sort((a, b) => a.at - b.at);
   return items.map((entry) => entry.item);
+}
+
+/* ── "一张照片只能有一个标记"（阶段 22.3） ────────────────────── */
+
+/** 每个可见标记上**实际显示**的那张照片 id（没有图就是 null）。 */
+export function photoMarkerIds(
+  items: readonly ScopeItem[],
+  draft: EditableJourney,
+): Array<string | null> {
+  return items.map((item) => {
+    if (item.kind === 'cluster') {
+      const pinned = clusterCoverPhotoId(draft, item.cluster.id);
+      if (pinned) {
+        const hit = item.cluster.members
+          .flatMap((member) => member.photos)
+          .find((photo) => photo.id === pinned);
+        if (hit) return hit.id;
+      }
+      for (const member of item.cluster.members) {
+        const cover = coverPhotoOf(member);
+        if (cover) return cover.id;
+      }
+      return null;
+    }
+    return coverPhotoOf(item.stop)?.id ?? null;
+  });
+}
+
+/**
+ * 同一个 photoId 同时出现在两个可见标记上的那些 id。
+ *
+ * 空数组 = 不变量成立。`moveExistingPhoto` / 合并 / 拆组之后都要成立 ——
+ * 一旦破了，用户看到的是"同一张照片被复制到了两个地方"，而他刚才只点了一下。
+ */
+export function duplicatePhotoMarkers(
+  items: readonly ScopeItem[],
+  draft: EditableJourney,
+): string[] {
+  const seen = new Set<string>();
+  const duplicated = new Set<string>();
+  for (const id of photoMarkerIds(items, draft)) {
+    if (!id) continue;
+    if (seen.has(id)) duplicated.add(id);
+    seen.add(id);
+  }
+  return [...duplicated];
+}
+
+/** `duplicatePhotoMarkers` 的断言版：破了就抛，测试与开发期自检用。 */
+export function assertNoDuplicatePhotoMarkers(
+  items: readonly ScopeItem[],
+  draft: EditableJourney,
+): void {
+  const duplicated = duplicatePhotoMarkers(items, draft);
+  if (duplicated.length > 0) {
+    throw new Error(`同一张照片出现在多个标记上：${duplicated.join(', ')}`);
+  }
 }
 
 /**

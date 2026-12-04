@@ -236,6 +236,66 @@ describe('createStudioBridge —— 子 → 父消息转发', () => {
     bridge.dispose();
   });
 
+  it('photo-location 带 backendPhotoId 时原样透传（阶段 22.3）', async () => {
+    const frame = makeFrame();
+    const onPhotoLocation = vi.fn();
+    const bridge = createStudioBridge({
+      iframe: frame.iframe,
+      targetOrigin: TARGET,
+      handlers: { onReady: () => ({}), onPhotoLocation },
+    });
+
+    dispatch(
+      {
+        type: 'photo-location',
+        photoId: 'local-7',
+        backendPhotoId: 'be-1',
+        lat: 30.0771,
+        lng: 120.1402,
+        source: 'user',
+      },
+      TARGET,
+      frame.contentWindow,
+    );
+    await flush();
+
+    expect(onPhotoLocation).toHaveBeenCalledWith({
+      photoId: 'local-7',
+      backendPhotoId: 'be-1',
+      lat: 30.0771,
+      lng: 120.1402,
+      source: 'user',
+    });
+    bridge.dispose();
+  });
+
+  it('坐标回写失败走 onPhotoLocationFailed，而不是把整块界面打成错误卡片', async () => {
+    const frame = makeFrame();
+    const onPhotoLocation = vi.fn(async () => {
+      throw new Error('坐标补标失败：照片不存在，或后端尚未启用照片导入能力');
+    });
+    const onPhotoLocationFailed = vi.fn();
+    const onError = vi.fn();
+    const bridge = createStudioBridge({
+      iframe: frame.iframe,
+      targetOrigin: TARGET,
+      handlers: { onReady: () => ({}), onPhotoLocation, onPhotoLocationFailed, onError },
+    });
+
+    dispatch(
+      { type: 'photo-location', photoId: 'p1', lat: 30, lng: 120, source: 'user' },
+      TARGET,
+      frame.contentWindow,
+    );
+    await flush();
+
+    expect(onPhotoLocationFailed).toHaveBeenCalledTimes(1);
+    expect(onPhotoLocationFailed.mock.calls[0][0]).toMatchObject({ photoId: 'p1', lat: 30, lng: 120 });
+    // 关键的分离：这条失败**不该**再走通用 onError（那会弹出"小应用未就绪"）
+    expect(onError).not.toHaveBeenCalled();
+    bridge.dispose();
+  });
+
   it('request-close 交给上层（宿主决定关哪一层）', async () => {
     const frame = makeFrame();
     const onRequestClose = vi.fn();

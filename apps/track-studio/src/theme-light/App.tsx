@@ -73,6 +73,7 @@ import {
   type HistoryState,
 } from '../core/editorHistory';
 import { CanvasEditor } from '../editor/CanvasEditor';
+import type { FitSignal } from '../editor/canvasGeometry';
 import { createTilesEditorMap } from '../online/tilesMap';
 import { ListEditor } from '../editor/ListEditor';
 import { PhotoTray, trayPhotos } from '../editor/PhotoTray';
@@ -91,6 +92,7 @@ import {
 } from '../navigation/workspaceNav';
 import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
 import { useDraftActions } from '../editor/useDraftActions';
+import { coordinateSaveMessage, coordinateStateFor, resolvePhotoSync } from '../core/photoSync';
 import { DonePanel } from './ui/DonePanel';
 import { EmbedGuidance } from './ui/EmbedGuidance';
 import { PlayStage } from './ui/PlayStage';
@@ -129,8 +131,15 @@ function ThemeLightApp(): JSX.Element {
   const [placingPhotoId, setPlacingPhotoId] = useState<string | null>(null);
   /** 右键"在此处补坐标"记下的落点（等用户在托盘里挑一张）。 */
   const [pendingPlaceAt, setPendingPlaceAt] = useState<{ lat: number; lng: number } | null>(null);
-  /** 递增即"把视野装进全部站点"。 */
-  const [fitSignal, setFitSignal] = useState(0);
+  /**
+   * 显式 fit 信号（阶段 22.3）：只有这里加一，画布才会把视野装进站点。
+   * 晚到的照片（`init` / `trip-photos`）由宿主流程显式加一，
+   * 不再靠"草稿变了就 fit"的被动监听。
+   */
+  const [fitSignal, setFitSignal] = useState<FitSignal>({ seq: 0, reason: 'initial-mount' });
+  const requestFit = useCallback((reason: FitSignal['reason']) => {
+    setFitSignal((prev) => ({ seq: prev.seq + 1, reason }));
+  }, []);
   /** 一行临时提示。 */
   const [toastText, setToastText] = useState<string | null>(null);
   /** 刚导入/刚收到的照片：托盘置顶 + "刚刚导入"角标。 */
@@ -156,6 +165,14 @@ function ThemeLightApp(): JSX.Element {
    * 用 state 会在每次 init 时多触发一轮与画面无关的渲染。
    */
   const libraryPhotosRef = useRef<SystemPhoto[]>([]);
+  /**
+   * 主应用这次注入过的照片 id（阶段 22.3）。
+   *
+   * 只用于**旧载荷**的兜底判定：新宿主会给每张照片标 `syncKind`，但升级过渡期
+   * 可能收到没有这个字段的 v4 载荷 —— 那时只有"它在注入列表里"能证明它是主库照片。
+   * 用 state 而不是从 ref 现算：坐标同步发生在事件回调里，需要它进依赖。
+   */
+  const [libraryIds, setLibraryIds] = useState<ReadonlySet<string>>(() => new Set<string>());
   /** 注入失败/缺失时的警告（§10.2 要求明说）。没有专门的"身份"面板了，它并进顶部提示。 */
   const [identityNote, setIdentityNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -181,6 +198,31 @@ function ThemeLightApp(): JSX.Element {
     onCommit: (next) => setHistory((state) => commit(state, next)),
   });
 
+  /**
+   * 坐标写完草稿之后的**同步分流**（阶段 22.3）。
+   *
+   * 顺序不能反：草稿先落地，再判断要不要回写主应用。反过来（先同步、失败就回滚）
+   * 会让"主应用后端没启动"变成"我刚点的坐标没了" —— 而用户真正要的
+   * "记住这个位置"其实已经满足了。
+   *
+   * 三类照片：主库照片发 `photo-location`（带 `backendPhotoId`）；
+   * 本机导入与演示照片**一个请求都不发**，只在提示里说清"不会写入照片库"。
+   */
+  const announceCoordinate = useCallback(
+    (photoId: string, lat: number, lng: number) => {
+      const photo = history.present.stops
+        .flatMap((stop) => stop.photos)
+        .find((item) => item.id === photoId);
+      const plan = resolvePhotoSync(photo ?? { id: photoId }, libraryIds);
+      if (plan.shouldSend && plan.backendPhotoId) {
+        sendPhotoLocation(photoId, lat, lng, 'user', plan.backendPhotoId);
+      }
+      const state = coordinateStateFor(plan, photoId);
+      setToastText(coordinateSaveMessage(state, plan) ?? plan.message);
+    },
+    [history.present, libraryIds],
+  );
+
   /** 清空：复位界面状态，但**不动**照片库与宿主连接。 */
   const handleClear = useCallback((): void => {
     draftActions.clear();
@@ -190,7 +232,7 @@ function ThemeLightApp(): JSX.Element {
     setToastText(null);
     setSourceName(null);
     setNav(createNav());
-    setFitSignal((n) => n + 1);
+    // 阶段 22.3：**清空不动视野**（与深色版同一条）
   }, [draftActions]);
 
   /** 切视图尺度：进撤销栈（理由同深色版）。 */
@@ -208,6 +250,7 @@ function ThemeLightApp(): JSX.Element {
       onInit: (payload) => {
         const incoming = parseBridgePhotos(payload.photos);
         libraryPhotosRef.current = incoming;
+        setLibraryIds(new Set(incoming.map((photo) => photo.id)));
         setInjectedPhotos(incoming);
         setTrips(parseBridgeTrips(payload.trips));
 
@@ -216,7 +259,7 @@ function ThemeLightApp(): JSX.Element {
         setHistory(createHistory(draftFromSystemPhotos(incoming, { title: JOURNEY_TITLE })));
         setInitReceived(true);
         // 主应用的照片到了：把视野装进这些点（用户要求"窗口正好把轨迹罩住"）
-        setFitSignal((n) => n + 1);
+        requestFit('source-selected');
 
         // §10.2：优先用主应用注入的身份；没有/invalid 时退回临时身份并说明。
         // 身份本身没有界面了（导出签名在深色版），但注入必须做 —— `loadIdentity`
@@ -239,15 +282,17 @@ function ThemeLightApp(): JSX.Element {
         }
         setHistory(createHistory(draftFromSystemPhotos(photos, { title: JOURNEY_TITLE })));
         libraryPhotosRef.current = photos;
+        setLibraryIds(new Set(photos.map((photo) => photo.id)));
         setInjectedPhotos(photos);
         setInitReceived(true);
         setJustImported([]);
         setNav(createNav());
         setPlacingPhotoId(null);
-        setFitSignal((n) => n + 1);
+        requestFit('source-selected');
       },
       onPhotosUpdate: (next) => {
         libraryPhotosRef.current = next;
+        setLibraryIds(new Set(next.map((photo) => photo.id)));
         setInjectedPhotos(next);
         setHistory((state) => commit(state, appendPhotos(state.present, next)));
         setInitReceived(true);
@@ -302,8 +347,8 @@ function ThemeLightApp(): JSX.Element {
     setToastText(`已导入 ${picked.length} 张照片，已在照片托盘中显示`);
     // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
     setNav((state) => pushFrame(state, 'photo-tray'));
-    setFitSignal((n) => n + 1);
-  }, []);
+    requestFit('import-with-coords');
+  }, [requestFit]);
 
   const handlePickFiles = useCallback(async (): Promise<void> => {
     setError(null);
@@ -378,12 +423,13 @@ function ThemeLightApp(): JSX.Element {
       );
       if (placingPhotoId) {
         setNav((state) => setSelectedPhoto(state, placingPhotoId));
-        // 回传主应用：不这样做的话，用户在小应用里点完坐标、回主应用一看还是老的
-        sendPhotoLocation(placingPhotoId, lat, lng, 'user');
+        // 回传主应用：不这样做的话，用户在小应用里点完坐标、回主应用一看还是老的。
+        // 阶段 22.3：回传与否由照片来源决定（本机/演示不发请求）。
+        announceCoordinate(placingPhotoId, lat, lng);
       }
       setPlacingPhotoId(null);
     },
-    [placingPhotoId],
+    [placingPhotoId, announceCoordinate],
   );
 
   const handleExported = useCallback((blob: Blob) => {
@@ -577,7 +623,7 @@ function ThemeLightApp(): JSX.Element {
       setNav(createNav());
       setPlacingPhotoId(null);
       setSourceName(demoSummaries().find((trip) => trip.id === id.slice(4))?.title ?? '演示案例');
-      setFitSignal((n) => n + 1);
+      requestFit('source-selected');
     }
   };
 
@@ -601,13 +647,13 @@ function ThemeLightApp(): JSX.Element {
       onTextDraftChange={(key, value) => setNav((state) => setTextDraft(state, key, value))}
       onPlacePhotoAt={(photoId, lat, lng) => {
         setHistory((state) => commit(state, setPhotoLocation(state.present, photoId, lat, lng)));
-        sendPhotoLocation(photoId, lat, lng, 'user');
+        announceCoordinate(photoId, lat, lng);
       }}
       onPickPhotoAt={(lat, lng) => {
         setPendingPlaceAt({ lat, lng });
         openLayer('photo-tray');
       }}
-      onPhotoMoved={(photoId, lat, lng) => sendPhotoLocation(photoId, lat, lng, 'user')}
+      onPhotoMoved={(photoId, lat, lng) => announceCoordinate(photoId, lat, lng)}
       onClear={handleClear}
       onSetClusterCover={draftActions.setCover}
       onPreview={previewDraft}
@@ -626,6 +672,11 @@ function ThemeLightApp(): JSX.Element {
       placingPhotoId={placingPhotoId}
       onPlacePhoto={handlePlacePhoto}
       onCancelPlacing={() => setPlacingPhotoId(null)}
+      onLocatePhoto={(photoId) => {
+        setPendingPlaceAt(null);
+        setPlacingPhotoId(photoId);
+      }}
+      onFitAll={() => requestFit('fit-all')}
       sourceSlot={
         <SourcePicker
           currentLabel={sourceName ?? (embedded ? '主应用轨迹演示' : '选择行程 / 演示 / 新建')}
@@ -687,7 +738,7 @@ function ThemeLightApp(): JSX.Element {
                         setPhotoLocation(state.present, photoId, pendingPlaceAt.lat, pendingPlaceAt.lng),
                       ),
                     );
-                    sendPhotoLocation(photoId, pendingPlaceAt.lat, pendingPlaceAt.lng, 'user');
+                    announceCoordinate(photoId, pendingPlaceAt.lat, pendingPlaceAt.lng);
                     setNav((state) => setSelectedPhoto(state, photoId));
                   }
                   setPendingPlaceAt(null);

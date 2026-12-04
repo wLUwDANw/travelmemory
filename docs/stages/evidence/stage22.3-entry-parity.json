@@ -1,0 +1,40 @@
+{
+  "standalone": {
+    "menuActions": [
+      "add-stop",
+      "add-photo-stop",
+      "locate-photo",
+      "move-photo",
+      "cancel"
+    ],
+    "menuScrollRegions": [
+      "context-menu"
+    ],
+    "fitAllButton": true,
+    "pinCursor": "pointer",
+    "photoDragEnabled": false,
+    "moveExistingPhotoItem": true
+  },
+  "embedded": {
+    "note": "未在本轮截图（需要主应用 dev + 后端）。两入口一致性由 editor/entryParity.test.tsx 断言：菜单动作、滚动区集合、置灰理由逐字相同",
+    "coveredBy": [
+      "src/editor/entryParity.test.tsx",
+      "src/editor/photoMove.test.tsx",
+      "src/theme-light/syncRouting.test.tsx"
+    ]
+  },
+  "scrollRegions": {
+    "contextMenu": {
+      "scrollHeight": 240,
+      "clientHeight": 238,
+      "scrollable": true
+    },
+    "photoTray": {
+      "scrollHeight": 295,
+      "clientHeight": 74,
+      "scrollable": true,
+      "headerOutside": true
+    }
+  },
+  "capturedAt": "2026-12-04T00:36:51.094Z"
+}

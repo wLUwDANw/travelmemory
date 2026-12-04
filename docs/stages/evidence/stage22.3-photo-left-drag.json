@@ -1,0 +1,11 @@
+{
+  "action": "左键按住照片钉移动约 110px",
+  "pointer": {
+    "x": 939,
+    "y": 32
+  },
+  "draftChanged": false,
+  "canUndoBefore": true,
+  "canUndoAfter": true,
+  "note": "草稿不变、撤销栈不增长 = 拖动已退役；移动改走空白右键 → 移动现有照片"
+}

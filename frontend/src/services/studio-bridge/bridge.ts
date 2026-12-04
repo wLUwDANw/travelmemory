@@ -69,7 +69,22 @@ export interface StudioBridgeHandlers {
     lat: number;
     lng: number;
     source: 'user' | 'exif';
+    /** 主应用后端的真实照片 id（协议 4 的可选字段，阶段 22.3 起子应用会带）。 */
+    backendPhotoId?: string;
   }) => void | Promise<void>;
+  /**
+   * 坐标回写失败（阶段 22.3）。
+   *
+   * 与通用的 `onError` 分开：`onError` 会弹"小应用未就绪"那种全屏错误卡片，
+   * 而这条失败的真实语义是"草稿存好了，只是主应用照片库没同步"——
+   * 用户看到全屏红字会以为整个编辑丢了。宿主据此给一条**可重试、不挡路**的提示。
+   *
+   * 不传时退回 `onError`（老调用方的行为不变）。
+   */
+  onPhotoLocationFailed?: (
+    update: { photoId: string; lat: number; lng: number; source: 'user' | 'exif'; backendPhotoId?: string },
+    error: unknown,
+  ) => void;
   /** 小应用报告错误，或桥自己出问题（`{ type: 'error' }` / 序列化失败）。 */
   onError?: (message: string) => void;
 }
@@ -232,6 +247,7 @@ export function createStudioBridge(options: StudioBridgeOptions): StudioBridge {
       case 'photo-location': {
         const update = message as {
           photoId?: unknown;
+          backendPhotoId?: unknown;
           lat?: unknown;
           lng?: unknown;
           source?: unknown;
@@ -245,15 +261,25 @@ export function createStudioBridge(options: StudioBridgeOptions): StudioBridge {
           handlers.onError?.('小应用回传了格式不对的照片坐标');
           return;
         }
+        const payload = {
+          photoId: update.photoId as string,
+          lat: update.lat as number,
+          lng: update.lng as number,
+          source: update.source as 'user' | 'exif',
+          ...(typeof update.backendPhotoId === 'string' && update.backendPhotoId.length > 0
+            ? { backendPhotoId: update.backendPhotoId }
+            : {}),
+        };
         void (async () => {
           try {
-            await handlers.onPhotoLocation?.({
-              photoId: update.photoId as string,
-              lat: update.lat as number,
-              lng: update.lng as number,
-              source: update.source as 'user' | 'exif',
-            });
+            await handlers.onPhotoLocation?.(payload);
           } catch (err) {
+            // 阶段 22.3：不再是"整个小应用出错"，而是"这一张的坐标没同步上"。
+            // 有专门的处理器就交给它（可重试提示），没有才退回通用错误。
+            if (handlers.onPhotoLocationFailed) {
+              handlers.onPhotoLocationFailed(payload, err);
+              return;
+            }
             handlers.onError?.(`保存照片坐标失败：${describeError(err)}`);
           }
         })();

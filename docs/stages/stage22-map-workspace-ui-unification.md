@@ -2,7 +2,12 @@
 
 > 结论：**主功能完成**（架构选 B，理由见 §1）。
 > 前端 **1151 passed / 0 failed**（上轮 1125，+26），后端未改动（651 collected / 0 failed 沿用）。
-> **协议仍是 3**，没有升到 4 —— 理由与代价写在 §5，这是本阶段最大的一处取舍。
+>
+> **勘误（阶段 22.3 修正）**：本文写作时协议确实是 3，**阶段 22.1 已升到 4**
+> （`request-trip` / `trip-photos` / `photo-location` 三条消息 + `init.trips` 改成摘要数组
+> `BridgeTripSummary[]`），主应用行程按需加载也已落地。§5 的原判断与 §8 的三行
+> "未升 / 未做 / 未加"是历史记录，**现行真相以 §5 顶部的勘误块与
+> [`stage22-scroll-view-photo-move-and-sync.md`](./stage22-scroll-view-photo-move-and-sync.md) §3 为准**。
 
 ## §1 架构决策：为什么选 B 而不是 A
 
@@ -201,9 +206,9 @@ B 方案下地图、标记、拖拽、点击全部在 iframe 内，父子之间�
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
 | **A 方案（父地图 + 子浮层）** | **未做** | 理由见 §1。当前仍有一个 iframe 内的地图实例，不是真正复用父地图 |
-| **协议 v4** | **未升** | B 方案不需要地图协作消息；若做 A 必须升 |
-| 主应用行程按需加载（任务书 §5.4） | **未做** | 需要新增 `request-trip` 类消息 + 子应用二次拉缩略图。当前 `init` 仍一次性传全部；`trips` 只在 share 模式有值 |
-| `BridgeTripSummary` 类型 | **未加** | 同上（没有消费方） |
+| **协议 v4** | **已于阶段 22.1 升级** | 本文写作时未升；22.1 加了 `request-trip` / `trip-photos` / `photo-location`，并把 `init.trips` 改成摘要。22.3 只在照片对象上追加可选字段（`syncKind` / `backendPhotoId`），**没有**再升 v5 |
+| 主应用行程按需加载（任务书 §5.4） | **已做（22.1）** | `init` 只带 `BridgeTripSummary[]`；用户点开哪一趟才用 `request-trip` 取照片。注意：track 模式的 `init` 仍传全部用户照片 —— 按需只用于"点开某一趟行程" |
+| `BridgeTripSummary` 类型 | **已加（22.1）** | 字段见 `packages/module-contract/src/protocol.ts` |
 | 播放页浮层化 | **未做** | `PlayStage` 仍是全屏舞台 + 顶部返回。它本身就是地图，视觉冲突小；改成浮层是独立工作量 |
 | 真机触摸（拖动、点气泡、抽屉滚动） | **NOT RUN** | 只验了鼠标与 CDP 派发的 pointer 事件 |
 | 主应用真实照片全链路 | **未验证** | 本机后端未起，照片库为空；嵌入版截图里的数据是注入的 |

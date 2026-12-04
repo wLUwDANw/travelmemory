@@ -95,7 +95,7 @@ export function ChatPanel({ onLocate }: ChatPanelProps) {
           {conversations.length === 0 ? (
             <p className="text-xs text-muted-foreground">还没有历史对话。</p>
           ) : (
-            <ul className="max-h-52 space-y-1 overflow-y-auto">
+            <ul className="scroll-region max-h-52 space-y-1 overflow-y-auto">
               {conversations.map((item) => (
                 <li key={item.id} className="flex items-center gap-2">
                   <button

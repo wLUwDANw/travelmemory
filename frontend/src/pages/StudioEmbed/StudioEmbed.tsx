@@ -40,6 +40,8 @@ import { toast } from '../../components/ui/use-toast';
 import { importJourneyToMain } from '../../services/journey-import/journeyToTrip';
 import { resolveNativeBridge } from '../../services/native';
 import { createStudioBridge } from '../../services/studio-bridge/bridge';
+import { classifyPhotoLocationError } from '../../services/api/photos';
+import { syncIssueCopy } from './syncIssueCopy';
 import { moduleById } from '@travelmemory/module-contract';
 import type {
   BridgeIdentity,
@@ -93,6 +95,8 @@ export interface StudioEmbedProps {
     lat: number;
     lng: number;
     source: 'user' | 'exif';
+    /** 主应用后端的真实照片 id（阶段 22.3；子应用会给，老版本没有）。 */
+    backendPhotoId?: string;
   }) => void | Promise<void>;
   /** 导回成功后让上层刷新（会重拉行程列表并重画地图）。 */
   onTripsChanged?: () => void | Promise<void>;
@@ -139,6 +143,17 @@ export function StudioEmbed({
   const [photoCount, setPhotoCount] = useState(0);
   const [missingCount, setMissingCount] = useState(0);
   const [busyText, setBusyText] = useState<string | null>(null);
+  /**
+   * 坐标回写失败（阶段 22.3）。
+   *
+   * 与 `errorText`（握手失败的全屏红卡片）分开：这里失败的是"主应用照片库那一条"，
+   * 小应用里的草稿坐标**已经存好了**。用同一张红卡片会让用户以为整套编辑没了。
+   */
+  const [syncIssue, setSyncIssue] = useState<{
+    reason: 'backend-down' | 'photo-not-found' | 'api-error';
+    detail: string;
+    retry: (() => Promise<void>) | null;
+  } | null>(null);
 
   // 阶段 17 补做：标题、origin、入口路径、未启动提示全部来自清单（见 `moduleHost.ts`）。
   // 这里没有任何「按模块 id 分支」的三元表达式 —— 加第三个模块不用改这个文件。
@@ -211,6 +226,10 @@ export function StudioEmbed({
           thumbnailDataUrl: `data:image/jpeg;base64,${toBase64(new Uint8Array(owned))}`,
           // 主应用这边全是用户真实导入的照片；显式标上，避免子应用按"没有标记 = 演示"处理
           sourceKind: 'user',
+          // 阶段 22.3：这两条让子应用知道"坐标可以回写，写库用这个 id"。
+          // 少了它们，照片会被判成"本机导入"，坐标就再也不会同步回来。
+          syncKind: 'main-library',
+          backendPhotoId: photo.id,
         };
         const takenAt = photo.takenAt ?? photo.takenAtLocal;
         if (takenAt) payloadPhoto.takenAt = takenAt;
@@ -273,16 +292,78 @@ export function StudioEmbed({
     [toBridgePhotos],
   );
 
-  /** 小应用回传照片坐标：交给上层落库（嵌入层不碰 API）。 */
+  /**
+   * 真正发一次坐标回写，并把结果折成提示状态。
+   *
+   * 首次请求走桥（`handlePhotoLocation` → 失败回调），重试走这里 ——
+   * 两条路最后都落到 `setSyncIssue`，所以"重试成功后错误消失"只有一处实现。
+   *
+   * 自引用（`retry` 里再调 `attemptSync`）是安全的：闭包读的是 `latest`（ref）
+   * 与 `setSyncIssue`（稳定），不会拿到过期的 props。
+   */
+  const attemptSync = async (update: {
+    photoId: string;
+    lat: number;
+    lng: number;
+    source: 'user' | 'exif';
+    backendPhotoId?: string;
+  }): Promise<void> => {
+    try {
+      await latest.current.onPhotoLocation?.(update);
+      setSyncIssue(null);
+    } catch (err) {
+      const reason = classifyPhotoLocationError(err);
+      setSyncIssue({
+        reason,
+        detail: err instanceof Error ? err.message : String(err),
+        // "照片不存在"重试一百次也还是不存在：只能关掉重开
+        retry: reason === 'photo-not-found' ? null : () => attemptSync(update),
+      });
+    }
+  };
+
+  /** 小应用回传照片坐标：交给上层落库（嵌入层不碰 API）。失败由桥转给 `handlePhotoLocationFailed`。 */
   const handlePhotoLocation = useCallback(
     async (update: {
       photoId: string;
       lat: number;
       lng: number;
       source: 'user' | 'exif';
+      backendPhotoId?: string;
     }): Promise<void> => {
       await latest.current.onPhotoLocation?.(update);
+      // 成功就把上一次的失败提示收掉
+      setSyncIssue(null);
     },
+    [],
+  );
+
+  /**
+   * 坐标回写失败（阶段 22.3）。
+   *
+   * 三条文案共有的第一句是"草稿坐标已保存" —— 那是事实，也是用户最担心的地方。
+   * 提示是**非阻塞**的：地图还能动、草稿还能改，只有这一条记录没同步上。
+   */
+  const handlePhotoLocationFailed = useCallback(
+    (
+      update: {
+        photoId: string;
+        lat: number;
+        lng: number;
+        source: 'user' | 'exif';
+        backendPhotoId?: string;
+      },
+      error: unknown,
+    ): void => {
+      const reason = classifyPhotoLocationError(error);
+      setSyncIssue({
+        reason,
+        detail: error instanceof Error ? error.message : String(error),
+        retry: reason === 'photo-not-found' ? null : () => attemptSync(update),
+      });
+    },
+    // `attemptSync` 每次渲染都是新函数，但它只读 ref 与 setState
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
@@ -396,6 +477,7 @@ export function StudioEmbed({
         onRequestClose: handleRequestClose,
         onRequestTrip: handleRequestTrip,
         onPhotoLocation: handlePhotoLocation,
+        onPhotoLocationFailed: handlePhotoLocationFailed,
         onError: handleBridgeError,
       },
     });
@@ -420,6 +502,7 @@ export function StudioEmbed({
     handleRequestClose,
     handleRequestTrip,
     handlePhotoLocation,
+    handlePhotoLocationFailed,
     handleBridgeError,
   ]);
 
@@ -492,6 +575,48 @@ export function StudioEmbed({
               暂无可传入的照片：主应用只保存缩略图，若刚换过浏览器需要重新导入照片
             </div>
           )}
+
+          {/* 坐标同步失败（阶段 22.3）：非阻塞、可重试、说到点子上。
+              它不是"小应用坏了"，而是"这一条记录没写进主应用照片库"。 */}
+          {syncIssue && (() => {
+            const copy = syncIssueCopy(syncIssue.reason, syncIssue.detail);
+            return (
+              <div className="studio-embed-sync" role="status" data-testid="studio-sync-issue">
+                <p className="studio-embed-sync-title">{copy.title}</p>
+                <p className="studio-embed-sync-body">{copy.body}</p>
+                <div className="studio-embed-sync-actions">
+                  {copy.canRetry && syncIssue.retry ? (
+                    <button
+                      type="button"
+                      className="studio-embed-sync-btn is-primary"
+                      data-action="sync-retry"
+                      onClick={() => void syncIssue.retry?.()}
+                    >
+                      重试同步
+                    </button>
+                  ) : null}
+                  {copy.canReopen ? (
+                    <button
+                      type="button"
+                      className="studio-embed-sync-btn"
+                      data-action="sync-reopen"
+                      onClick={onClose}
+                    >
+                      关闭并重新打开面板
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="studio-embed-sync-btn"
+                    data-action="sync-ignore"
+                    onClick={() => setSyncIssue(null)}
+                  >
+                    忽略并保留草稿坐标
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {errorText && (
             <div className="studio-embed-error" role="alert">

@@ -26,6 +26,30 @@ export interface ScreenPoint {
   y: number;
 }
 
+/** 显式"把视野装进这些点"的信号（阶段 22.3）。
+ *
+ * ## 为什么需要它
+ *
+ * 用户报的是"放第一张照片到地图上时会突然放得非常大，视图应该只有用户自己操控"。
+ * 根因是画布里有一个 `[draft, size, mapReady]` 的被动 effect：草稿一变就想
+ * "把视野装进去"。于是补坐标、移动照片、撤销、甚至布局抖动，都会把用户刚调好的
+ * 视野冲掉。
+ *
+ * 现在只剩一条通路：**调用方显式加一**，并说明理由。理由进测试断言，
+ * 不进用户文案。
+ */
+export type FitReason =
+  | 'source-selected'
+  | 'import-with-coords'
+  | 'fit-all'
+  | 'locate-explicit'
+  | 'initial-mount';
+
+export interface FitSignal {
+  seq: number;
+  reason: FitReason;
+}
+
 /** 与 `map/types` 同一个形状；本地 re-export 是为了不让老调用方改 import。 */
 export type { LatLng };
 

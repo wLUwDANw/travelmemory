@@ -253,6 +253,10 @@ export function PhotoTray({
   }
 
   const menuAnchor = menuPhoto ? photoCoordinate(draft, menuPhoto.id) : null;
+  /** 勾选的照片覆盖了几个**不同站点**（合并按钮的唯一判据）。 */
+  const checkedStopCount = new Set(
+    photos.filter((photo) => checked.has(photo.id)).map((photo) => photo.stopId),
+  ).size;
 
   return (
     <div className="photo-tray" ref={hostRef}>
@@ -284,64 +288,67 @@ export function PhotoTray({
 
       {pickAtActive ? <p className="photo-tray-pick">点一张放到刚才的位置</p> : null}
 
-      <ul className="photo-tray-grid" ref={listRef}>
-        {photos.map((photo) => {
-          const active = photo.id === selectedPhotoId;
-          const placing = photo.id === placingPhotoId;
-          const isChecked = checked.has(photo.id);
-          return (
-            <li key={photo.id}>
-              <button
-                type="button"
-                className={`photo-tile${active ? ' is-active' : ''}${
-                  placing ? ' is-placing' : ''
-                }${photo.placed ? '' : ' is-pending'}${fresh.has(photo.id) ? ' is-fresh' : ''}${
-                  isChecked ? ' is-checked' : ''
-                }`}
-                data-photo-id={photo.id}
-                aria-pressed={selecting ? isChecked : active}
-                aria-label={`${photo.title ?? photo.stopName} 的照片${
-                  photo.placed ? '' : '（待定位）'
-                }`}
-                title={`${photo.title ?? photo.stopName} · ${photo.name}`}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const rect = hostRef.current?.getBoundingClientRect();
-                  setMenuFor(photo.id);
-                  setMenuAt({
-                    x: event.clientX - (rect?.left ?? 0),
-                    y: event.clientY - (rect?.top ?? 0),
-                  });
-                }}
-                onClick={() => {
-                  if (selecting) {
-                    toggleChecked(photo.id);
-                    return;
-                  }
-                  if (pickAtActive && onPickAt) {
-                    onPickAt(photo.id);
-                    return;
-                  }
-                  if (photo.placed) onSelect(photo.id);
-                  else onLocate(photo.id);
-                }}
-              >
-                {photo.thumbnailDataUrl ? (
-                  <img src={photo.thumbnailDataUrl} alt="" loading="lazy" />
-                ) : (
-                  <span className="photo-tile-blank" aria-hidden="true" />
-                )}
-                {selecting ? <span className="photo-tile-check" aria-hidden="true" /> : null}
-                {fresh.has(photo.id) ? <span className="photo-tile-fresh">刚刚导入</span> : null}
-                <span className={`photo-tile-badge${photo.placed ? ' is-ok' : ''}`}>
-                  {photo.placed ? (photo.manual ? '手动' : '定位') : '待定位'}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+      {/* 滚动区（阶段 22.3）：只有缩略图墙滚，header 与底部操作条常驻 */}
+      <div className="photo-tray-body" data-scroll-region="photo-tray">
+        <ul className="photo-tray-grid" ref={listRef}>
+          {photos.map((photo) => {
+            const active = photo.id === selectedPhotoId;
+            const placing = photo.id === placingPhotoId;
+            const isChecked = checked.has(photo.id);
+            return (
+              <li key={photo.id}>
+                <button
+                  type="button"
+                  className={`photo-tile${active ? ' is-active' : ''}${
+                    placing ? ' is-placing' : ''
+                  }${photo.placed ? '' : ' is-pending'}${fresh.has(photo.id) ? ' is-fresh' : ''}${
+                    isChecked ? ' is-checked' : ''
+                  }`}
+                  data-photo-id={photo.id}
+                  aria-pressed={selecting ? isChecked : active}
+                  aria-label={`${photo.title ?? photo.stopName} 的照片${
+                    photo.placed ? '' : '（待定位）'
+                  }`}
+                  title={`${photo.title ?? photo.stopName} · ${photo.name}`}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const rect = hostRef.current?.getBoundingClientRect();
+                    setMenuFor(photo.id);
+                    setMenuAt({
+                      x: event.clientX - (rect?.left ?? 0),
+                      y: event.clientY - (rect?.top ?? 0),
+                    });
+                  }}
+                  onClick={() => {
+                    if (selecting) {
+                      toggleChecked(photo.id);
+                      return;
+                    }
+                    if (pickAtActive && onPickAt) {
+                      onPickAt(photo.id);
+                      return;
+                    }
+                    if (photo.placed) onSelect(photo.id);
+                    else onLocate(photo.id);
+                  }}
+                >
+                  {photo.thumbnailDataUrl ? (
+                    <img src={photo.thumbnailDataUrl} alt="" loading="lazy" />
+                  ) : (
+                    <span className="photo-tile-blank" aria-hidden="true" />
+                  )}
+                  {selecting ? <span className="photo-tile-check" aria-hidden="true" /> : null}
+                  {fresh.has(photo.id) ? <span className="photo-tile-fresh">刚刚导入</span> : null}
+                  <span className={`photo-tile-badge${photo.placed ? ' is-ok' : ''}`}>
+                    {photo.placed ? (photo.manual ? '手动' : '定位') : '待定位'}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
 
       {selecting ? (
         <div className="tray-bulk" data-testid="tray-bulk">
@@ -349,15 +356,21 @@ export function PhotoTray({
             type="button"
             className="btn btn-primary"
             data-action="merge-selection"
-            disabled={checked.size < 2}
-            title={checked.size < 2 ? '至少选 2 张才能合并成组' : '合并成一个手动组'}
+            /* 阶段 22.3：合并的真相是"不同站点 >= 2"（`useDraftActions` 就是这么判的）。
+               按张数置灰会骗人：同一站的两张照片点下去什么都不发生。 */
+            disabled={checkedStopCount < 2}
+            title={
+              checkedStopCount < 2
+                ? '至少选择 2 个不同站点的照片才能合并成组'
+                : '合并成一个手动组'
+            }
             onClick={() => {
               onCommand?.({ kind: 'merge', photoIds: [...checked] });
               setChecked(new Set());
               setSelecting(false);
             }}
           >
-            合并成一组{checked.size >= 2 ? `（${checked.size}）` : ''}
+            合并成一组{checkedStopCount >= 2 ? `（${checkedStopCount} 站）` : ''}
           </button>
           <button
             type="button"

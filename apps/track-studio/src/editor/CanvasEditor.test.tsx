@@ -94,6 +94,23 @@ async function render(
   });
 }
 
+/**
+ * 第一站没有缩略图 → 画成"序号圆点"，也就是**普通站点**（可左键拖）。
+ *
+ * 阶段 22.3 起照片钉不可拖，所以"拖动改坐标"这条路只能在普通站点上验。
+ */
+function plainDraft(): EditableJourney {
+  const draft = baseDraft();
+  const [first, ...rest] = draft.stops;
+  return {
+    ...draft,
+    stops: [
+      { ...first, photos: first.photos.map((item) => ({ ...item, thumbnailDataUrl: '' })) },
+      ...rest,
+    ],
+  };
+}
+
 /** 三站相距约 3km：宏观下会被自动合并成一个气泡。 */
 function macroDraft(): EditableJourney {
   return draftFromSystemPhotos([
@@ -159,8 +176,8 @@ describe('CanvasEditor', () => {
     expect(marker.querySelector('.stop-index')?.textContent).toBe('1');
   });
 
-  it('拖动标记 → 站点获得手动坐标，并且压入一条历史', async () => {
-    await render();
+  it('拖动普通站点 → 站点获得手动坐标，并且压入一条历史', async () => {
+    await render(plainDraft());
     const before = stopCoordinate(latest.stops[0])!;
     const marker = container.querySelector<HTMLElement>('[aria-label="站点 西湖"]')!;
 
@@ -177,7 +194,7 @@ describe('CanvasEditor', () => {
   });
 
   it('撤销能退回拖动前的位置（拖动只压一条历史）', async () => {
-    await render();
+    await render(plainDraft());
     const before = stopCoordinate(latest.stops[0])!;
     const marker = container.querySelector<HTMLElement>('[aria-label="站点 西湖"]')!;
 

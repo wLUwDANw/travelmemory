@@ -11,7 +11,12 @@
  * 所以**不存在**"两个 App 各写一套 map click handler"的可能。
  */
 
-export type ContextAction = 'add-stop' | 'add-photo-stop' | 'locate-photo' | 'cancel';
+export type ContextAction =
+  | 'add-stop'
+  | 'add-photo-stop'
+  | 'locate-photo'
+  | 'move-photo'
+  | 'cancel';
 
 export interface ContextMenuItem {
   id: ContextAction;
@@ -23,17 +28,38 @@ export interface ContextMenuItem {
 }
 
 /**
- * 右键菜单的固定四项。
+ * 空白处右键的五项（阶段 22.3 起多一项「移动现有照片」）。
  *
- * 顺序是有意的：最常用的"加一个普通站"在最上面，"取消"在最下面 ——
- * 与系统右键菜单的心智一致，用户不会误点到第四项。
+ * 顺序是有意的：最常用的"加一个普通站"在最上面；"取消"在最下面 ——
+ * 与系统右键菜单的心智一致，用户不会误点到最后一项。
+ *
+ * 为什么要动态生成而不是常量：`move-photo` 在**没有已定位照片**时必须置灰
+ * 并给理由。纯常量只能写死文案，用户点下去才发现"列表是空的"。
  */
-export const CONTEXT_MENU_ITEMS: readonly ContextMenuItem[] = [
-  { id: 'add-stop', label: '添加普通站点', hint: '在这个位置放一个新站（可先改名）' },
-  { id: 'add-photo-stop', label: '添加照片站点', hint: '把一张待定位的照片放到这里' },
-  { id: 'locate-photo', label: '在此处补坐标', hint: '先从照片托盘挑一张，再放到这里' },
-  { id: 'cancel', label: '取消', hint: '什么都不做' },
-];
+export function blankMenuItems(options: {
+  /** 草稿里有没有照片（没有 = 照片库为空）。 */
+  hasPhotos: boolean;
+  /** 其中有没有已经放到地图上的（移动的对象只能是已定位照片）。 */
+  hasPlacedPhotos: boolean;
+}): ContextMenuItem[] {
+  const moveReason = !options.hasPhotos
+    ? '照片库为空'
+    : !options.hasPlacedPhotos
+      ? '还没有放到地图上的照片'
+      : undefined;
+  return [
+    { id: 'add-stop', label: '添加普通站点', hint: '在这个位置放一个新站（可先改名）' },
+    { id: 'add-photo-stop', label: '添加照片站点', hint: '把一张待定位的照片放到这里' },
+    { id: 'locate-photo', label: '在此处补坐标', hint: '先从照片托盘挑一张，再放到这里' },
+    {
+      id: 'move-photo',
+      label: '移动现有照片',
+      hint: '把一张已经在地图上的照片挪到这里（不新增标记）',
+      ...(moveReason ? { disabledReason: moveReason } : {}),
+    },
+    { id: 'cancel', label: '什么都不做', hint: '关掉菜单' },
+  ];
+}
 
 /** 一次右键的上下文：屏幕位置（菜单贴哪）+ 地理坐标（点在哪）。 */
 export interface ContextPoint {
@@ -80,6 +106,8 @@ export type ContextOutcome =
   | { kind: 'open-stop-form' }
   | { kind: 'open-photo-list' }
   | { kind: 'pick-photo-from-tray' }
+  /** 阶段 22.3：打开"移动现有照片"选择器，落点是这次右键的位置。 */
+  | { kind: 'open-move-picker' }
   | { kind: 'close' };
 
 export function resolveContextAction(action: ContextAction): ContextOutcome {
@@ -90,6 +118,8 @@ export function resolveContextAction(action: ContextAction): ContextOutcome {
       return { kind: 'open-photo-list' };
     case 'locate-photo':
       return { kind: 'pick-photo-from-tray' };
+    case 'move-photo':
+      return { kind: 'open-move-picker' };
     case 'cancel':
     default:
       return { kind: 'close' };

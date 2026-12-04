@@ -17,6 +17,8 @@ import { draftFromSystemPhotos } from '../core/editorModel';
 import type { SystemPhoto } from '@travelmemory/photo-source';
 import { PhotoTray, trayPhotos } from './PhotoTray';
 import { SourcePicker, type SourceGroup } from './SourcePicker';
+import { ContextMenu } from './ContextMenu';
+import { ListEditor } from './ListEditor';
 
 function photo(over: Partial<SystemPhoto> & { id: string; name: string }): SystemPhoto {
   return {
@@ -199,5 +201,106 @@ describe('PhotoTray', () => {
       fireEvent.click(container.querySelector('button')!);
     });
     expect(onAddPhotos).toHaveBeenCalledTimes(1);
+  });
+});
+
+/* ── 可见滚动条（阶段 22.3） ───────────────────────────────────
+ *
+ * 用户的原话是"很多超出范围的地方没有往下滚动的小条条，比如照片托盘里右键没有"。
+ * 样式在 jsdom 里量不出来，能钉住的是**结构**：该滚的那一层必须
+ * 1) 标了 `data-scroll-region`（统一滚动条样式的钩子）；
+ * 2) 与不滚的 header / footer 是兄弟关系，不是它们的一部分。
+ */
+
+describe('可滚动区域的结构', () => {
+  it('照片托盘：缩略图墙单独滚，header 与操作条不滚', async () => {
+    const draft = draftFromSystemPhotos(
+      Array.from({ length: 12 }, (_, index) =>
+        photo({
+          id: `p${index}`,
+          name: `照片${index}.jpg`,
+          takenAt: new Date(Date.UTC(2026, 3, 10 + index, 2)).toISOString(),
+          lat: 30 + index * 0.05,
+          lng: 120 + index * 0.05,
+        }),
+      ),
+    );
+
+    await act(async () => {
+      root.render(
+        <PhotoTray
+          draft={draft}
+          selectedPhotoId={null}
+          placingPhotoId={null}
+          onSelect={() => undefined}
+          onLocate={() => undefined}
+          onCommand={() => undefined}
+        />,
+      );
+    });
+
+    const body = container.querySelector<HTMLElement>('[data-scroll-region="photo-tray"]');
+    expect(body).not.toBeNull();
+    // 滚动区里只有缩略图墙；header 在它外面
+    expect(body!.querySelector('.photo-tray-grid')).not.toBeNull();
+    expect(body!.querySelector('.photo-tray-head')).toBeNull();
+    expect(container.querySelector('.photo-tray > .photo-tray-head')).not.toBeNull();
+  });
+
+  it('右键菜单：菜单项列表单独滚，信息卡与底部关闭不滚', async () => {
+    const items = Array.from({ length: 24 }, (_, index) => ({
+      id: `item-${index}`,
+      label: `第 ${index + 1} 项`,
+    }));
+
+    await act(async () => {
+      root.render(
+        <ContextMenu
+          open
+          at={{ x: 10, y: 10 }}
+          header={<span>信息卡</span>}
+          items={items}
+          onPick={() => undefined}
+          onClose={() => undefined}
+        />,
+      );
+    });
+
+    const body = container.querySelector<HTMLElement>('[data-scroll-region="context-menu"]');
+    expect(body).not.toBeNull();
+    // 24 项全在滚动区里 —— 用户能一路滚到"取消"
+    expect(body!.querySelectorAll('[data-context-action]')).toHaveLength(24);
+    expect(body!.querySelector('span')?.textContent).toBe('第 1 项');
+    // 信息卡在滚动区外
+    expect(body!.textContent).not.toContain('信息卡');
+  });
+
+  it('文字版：列表是唯一滚动区，底部操作条在外面', async () => {
+    const draft = draftFromSystemPhotos([
+      photo({ id: 'p1', name: '西湖.jpg', takenAt: '2026-04-18T01:00:00.000Z', lat: 30.25, lng: 120.15 }),
+      photo({ id: 'p2', name: '灵隐寺.jpg', takenAt: '2026-04-18T05:00:00.000Z', lat: 30.24, lng: 120.1 }),
+    ]);
+
+    await act(async () => {
+      root.render(
+        <ListEditor
+          variant="drawer"
+          draft={draft}
+          onChange={() => undefined}
+          onPlay={() => undefined}
+          onBack={() => undefined}
+          skippedCount={0}
+          scopeChoice="micro"
+          onScopeChoiceChange={() => undefined}
+        />,
+      );
+    });
+
+    const days = container.querySelector<HTMLElement>('[data-scroll-region="list-drawer"]');
+    expect(days).not.toBeNull();
+    expect(days!.querySelectorAll('.editor-row').length).toBeGreaterThan(0);
+    // 操作条（尺度 + 播放）不在滚动区里
+    expect(days!.querySelector('.drawer-actions')).toBeNull();
+    expect(container.querySelector('.drawer-actions')).not.toBeNull();
   });
 });

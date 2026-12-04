@@ -40,6 +40,8 @@ export interface WorkbenchInteractionsOptions {
   onPlacePhotoAt: (photoId: string, lat: number, lng: number) => void;
   /** 进入"从托盘挑一张照片放到这里"的模式。 */
   onPickPhotoAt: (lat: number, lng: number) => void;
+  /** 打开"移动现有照片"选择器，落点是这次右键的位置（阶段 22.3）。 */
+  onMovePhotoAt?: (lat: number, lng: number) => void;
   textDrafts?: Record<string, string>;
   onTextDraftChange?: (key: string, value: string) => void;
 }
@@ -74,6 +76,7 @@ export function useWorkbenchInteractions({
   onCommit,
   onPlacePhotoAt,
   onPickPhotoAt,
+  onMovePhotoAt,
   textDrafts,
   onTextDraftChange,
 }: WorkbenchInteractionsOptions): WorkbenchInteractions {
@@ -140,15 +143,17 @@ export function useWorkbenchInteractions({
   // `locate-photo` 走托盘：菜单关掉，交给上层打开照片抽屉
   const chooseWithTray = useCallback(
     (action: ContextAction) => {
-      if (action !== 'locate-photo') {
+      if (action !== 'locate-photo' && action !== 'move-photo') {
         choose(action);
         return;
       }
       const point = menu?.point;
       setMenu(null);
-      if (point) selectPhotoFromTray(point.lat, point.lng);
+      if (!point) return;
+      if (action === 'locate-photo') selectPhotoFromTray(point.lat, point.lng);
+      else onMovePhotoAt?.(point.lat, point.lng);
     },
-    [choose, menu, selectPhotoFromTray],
+    [choose, menu, selectPhotoFromTray, onMovePhotoAt],
   );
 
   return {

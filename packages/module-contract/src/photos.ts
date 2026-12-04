@@ -34,6 +34,22 @@ export interface BridgePhoto {
   sourceKind?: 'user' | 'demo';
   /** 明确标记"不进照片库"。缺省视为 `false`。 */
   hiddenInLibrary?: boolean;
+  /**
+   * 坐标同步去向（阶段 22.3）。**不改协议版本**：加的是可选字段，
+   * 老宿主不发、老子应用不读，双方都不会因此崩。
+   *
+   * `'main-library'` 表示"这张照片在主应用后端里有记录，坐标要 PATCH 回去"。
+   * 宿主必须同时给 `backendPhotoId`；只有两个都在，子应用才会发 `photo-location`。
+   */
+  syncKind?: 'main-library' | 'local-import' | 'demo';
+  /**
+   * 主应用后端的真实照片 id。
+   *
+   * 为什么单独给一个字段而不是让子应用拿 `id` 去 PATCH：子应用里的 id 可能来自
+   * 本机导入或演示 fixture，形状和主库 id 一样但根本不是同一张照片。
+   * 拿它去 PATCH 会得到 404，而用户的坐标其实一直在草稿里。
+   */
+  backendPhotoId?: string;
 }
 
 /**
@@ -85,6 +101,20 @@ export function parseBridgePhotos(raw: unknown, fallbackThumbnail: string): Brid
       photo.sourceKind = record.sourceKind;
     }
     if (record.hiddenInLibrary === true) photo.hiddenInLibrary = true;
+    // 阶段 22.3：同步元信息透传。**只在合法值上透传** —— 一个拼错的 syncKind
+    // 会让子应用把本机照片当成主库照片，进而发出一堆注定 404 的 PATCH。
+    if (
+      record.syncKind === 'main-library' ||
+      record.syncKind === 'local-import' ||
+      record.syncKind === 'demo'
+    ) {
+      photo.syncKind = record.syncKind;
+    }
+    if (typeof record.backendPhotoId === 'string' && record.backendPhotoId.length > 0) {
+      photo.backendPhotoId = record.backendPhotoId;
+    }
+    // 没有 syncKind 但明确是演示数据 → 按 demo 处理（老宿主只说了一半）
+    if (!photo.syncKind && photo.sourceKind === 'demo') photo.syncKind = 'demo';
     out.push(photo);
   });
   return out;

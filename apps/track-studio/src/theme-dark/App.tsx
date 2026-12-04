@@ -76,6 +76,7 @@ import {
   type HistoryState,
 } from '../core/editorHistory';
 import { CanvasEditor } from '../editor/CanvasEditor';
+import type { FitSignal } from '../editor/canvasGeometry';
 import { gridMapFactory } from '../map/editorMap';
 import { ListEditor } from '../editor/ListEditor';
 import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
@@ -596,8 +597,15 @@ function DarkApp(): JSX.Element {
   const [demoTrip, setDemoTrip] = useState<(typeof DEMO_TRIPS)[number] | null>(null);
   /** 当前来源的显示名（null = 还没选）。 */
   const [sourceName, setSourceName] = useState<string | null>(null);
-  /** 递增即"把视野装进全部站点"。 */
-  const [fitSignal, setFitSignal] = useState(0);
+  /**
+   * 显式 fit 信号（阶段 22.3）：只有这里加一，画布才会把视野装进站点。
+   * 草稿变化**不再**触发 fit —— 那是"放一张照片视图就突然放大"的根因。
+   */
+  const [fitSignal, setFitSignal] = useState<FitSignal>({ seq: 0, reason: 'initial-mount' });
+  /** 显式 fit 的唯一出口：每个调用点都必须说清"为什么现在要动视野"。 */
+  const requestFit = useCallback((reason: FitSignal['reason']) => {
+    setFitSignal((prev) => ({ seq: prev.seq + 1, reason }));
+  }, []);
   /** 一行临时提示，几秒后自动消失。 */
   const [toastText, setToastText] = useState<string | null>(null);
   /** 刚刚导入的照片 id（托盘里置顶并标"刚刚导入"）。 */
@@ -770,7 +778,7 @@ function DarkApp(): JSX.Element {
       setToastText(`已导入 ${picked.length} 张照片，已在照片托盘中显示`);
       // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
       setNav((state) => pushFrame(state, 'photo-tray'));
-      setFitSignal((n) => n + 1);
+      requestFit('import-with-coords');
       setMode('edit');
     } catch {
       setError('读取照片失败。请重试，或换一个浏览器。');
@@ -823,7 +831,7 @@ function DarkApp(): JSX.Element {
     setPlacingPhotoId(null);
     setJustImported([]);
     // 选完来源把视野装进这趟行程（用户要求"窗口正好能把轨迹全部罩住"）
-    setFitSignal((n) => n + 1);
+    requestFit('source-selected');
     setMode('edit');
   }, []);
 
@@ -887,7 +895,7 @@ function DarkApp(): JSX.Element {
     setDemoTrip(null);
     setPhotos([]);
     setTransports({});
-    setFitSignal((n) => n + 1);
+    // 阶段 22.3：**清空不动视野**。地图停在原处，用户仍看得见刚才那片地方。
   }, [draftActions]);
 
   const handleUndo = useCallback(() => setDraftHistory(undo), []);
@@ -1046,6 +1054,8 @@ function DarkApp(): JSX.Element {
         setDraftActive(true);
         setEditorView('canvas');
         setMode('edit');
+        // 注入一份草稿 = "换了一个来源"：显式要求 fit（阶段 22.3 起不再有被动 fit）
+        requestFit('source-selected');
       },
       openList() {
         setEditorView('list');
@@ -1216,6 +1226,11 @@ function DarkApp(): JSX.Element {
           onPlacePhoto={handlePlacePhoto}
           onCancelPlacing={() => setPlacingPhotoId(null)}
           onAddPhotos={handlePickFiles}
+          onLocatePhoto={(photoId) => {
+            setPendingPlaceAt(null);
+            setPlacingPhotoId(photoId);
+          }}
+          onFitAll={() => requestFit('fit-all')}
           mapFactory={gridMapFactory}
           fitSignal={fitSignal}
           toast={toastText}

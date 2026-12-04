@@ -1216,6 +1216,14 @@
   --ed-danger: #fca5a5;
   --ed-marker-bg: rgba(8, 14, 24, 0.86);
   --ed-marker-fg: var(--text);
+
+  /* 滚动条（阶段 22.3）：深色主题给亮一点的滑块。
+     用户的原话是"超出范围的地方没有往下滚动的小条条" —— 默认 overlay 滚动条
+     在 Windows 上不悬停不显示，等于没有。这里统一成常显、可拖。 */
+  --ed-scrollbar-size: 8px;
+  --ed-scrollbar-thumb: rgba(148, 163, 184, 0.55);
+  --ed-scrollbar-thumb-hover: rgba(203, 213, 225, 0.8);
+  --ed-scrollbar-track: rgba(255, 255, 255, 0.04);
 }
 
 /* ── 独立版的离线说明（阶段 20） ─────────────────────────────── */

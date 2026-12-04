@@ -56,6 +56,13 @@
   --ed-marker-bg: rgba(255, 255, 255, 0.94);
   --ed-marker-fg: var(--text);
   --font-sans: -apple-system, 'Segoe UI', 'Noto Sans SC', system-ui, sans-serif;
+
+  /* 滚动条（阶段 22.3）：浅色主题给深一点的滑块，白底上必须看得见。
+     与深色版同一组键名，结构与宽度一致 —— 双入口的差异只允许是颜色。 */
+  --ed-scrollbar-size: 8px;
+  --ed-scrollbar-thumb: rgba(100, 116, 139, 0.5);
+  --ed-scrollbar-thumb-hover: rgba(71, 85, 105, 0.75);
+  --ed-scrollbar-track: rgba(15, 23, 42, 0.05);
 }
 
 .theme-light,

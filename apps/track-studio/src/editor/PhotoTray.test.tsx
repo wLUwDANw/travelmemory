@@ -59,6 +59,14 @@ afterEach(() => {
   container.remove();
 });
 
+/** 同一站里的两张照片（同一天、同名）—— 合并按钮必须**仍然置灰**。 */
+function sameStopDraft(): EditableJourney {
+  return draftFromSystemPhotos([
+    photo('a1', '西湖.jpg', 0),
+    { ...photo('a2', '西湖.jpg', 0), takenAt: new Date(Date.UTC(2026, 3, 10, 6)).toISOString() },
+  ]);
+}
+
 describe('多选成组', () => {
   it('至少两张才能合并；选中两张后按钮可用', async () => {
     const onCommand = vi.fn();
@@ -69,7 +77,7 @@ describe('多选成组', () => {
     });
     const merge = container.querySelector<HTMLButtonElement>('[data-action="merge-selection"]')!;
     expect(merge.disabled).toBe(true);
-    expect(merge.getAttribute('title')).toContain('至少选 2 张');
+    expect(merge.getAttribute('title')).toContain('至少选择 2 个不同站点');
 
     await act(async () => {
       container.querySelector<HTMLElement>('[data-photo-id="p1"]')?.click();
@@ -83,6 +91,29 @@ describe('多选成组', () => {
       merge.click();
     });
     expect(onCommand).toHaveBeenCalledWith({ kind: 'merge', photoIds: ['p1', 'p3'] });
+  });
+
+  it('同一站的两张照片：勾满也不让合并（判据是不同站点数）', async () => {
+    const onCommand = vi.fn();
+    await render(sameStopDraft(), onCommand);
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-action="toggle-multi-select"]')?.click();
+    });
+    const merge = container.querySelector<HTMLButtonElement>('[data-action="merge-selection"]')!;
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-photo-id="a1"]')?.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-photo-id="a2"]')?.click();
+    });
+
+    // 两张都在同一个站里 → 合并没有意义，按钮必须还是灰的
+    expect(merge.disabled).toBe(true);
+    expect(merge.getAttribute('title')).toContain('至少选择 2 个不同站点');
+    // 按钮文案也不该谎称"（2 站）"
+    expect(merge.textContent).not.toContain('2 站');
   });
 
   it('点"取消选择"只退出多选，不发命令', async () => {

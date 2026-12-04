@@ -26,6 +26,8 @@ export default defineConfig({
     // 放在 src/ 下而不是 tests/：tsconfig 的 include 是 ["src"]，
     // 放外面就进不了 `npm run typecheck`，测试文件的类型错误会在 CI 里溜过去。
     include: ['src/**/*.test.ts'],
+    // jsdom 缺 `ResizeObserver`（Radix ScrollArea 常显滚动条要用），在 setup 里补上
+    setupFiles: ['src/testSetup.ts'],
     reporters: 'default',
   },
 });

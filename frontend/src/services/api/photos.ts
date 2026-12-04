@@ -408,3 +408,22 @@ export async function patchPhotoLocation(
   const payload = (await response.json()) as RawPhotoListItem;
   return toPhotoListItem(payload);
 }
+
+/** 坐标回写失败的三种原因（阶段 22.3）。
+ *
+ * - `backend-down`：请求根本没发出去 / 连不上后端 —— 用户能做的是"等后端起来再重试"；
+ * - `photo-not-found`：后端说没有这张照片 —— 只能重新打开面板重建映射；
+ * - `api-error`：其它（422 坐标不合法、500 之类）。
+ *
+ * 为什么分类而不是把后端原文直接甩给用户：原文是"坐标补标失败：照片不存在，
+ * 或后端尚未启用照片导入能力"，用户读到的是"我的坐标没保存"，
+ * 而事实是"草稿存好了，只是主应用照片库没更新"。两者必须分开说。
+ */
+export type PhotoLocationFailure = 'backend-down' | 'photo-not-found' | 'api-error';
+
+export function classifyPhotoLocationError(error: unknown): PhotoLocationFailure {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes('网络请求异常')) return 'backend-down';
+  if (message.includes('照片不存在')) return 'photo-not-found';
+  return 'api-error';
+}

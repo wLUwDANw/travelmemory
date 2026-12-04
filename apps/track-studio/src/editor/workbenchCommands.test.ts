@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  CONTEXT_MENU_ITEMS,
+  blankMenuItems,
   DRAG_THRESHOLD_PX,
   defaultStopName,
   formatCoord,
@@ -27,20 +27,36 @@ describe('左键语义', () => {
 });
 
 describe('右键菜单', () => {
-  it('四项齐全，且"取消"在最后（不会误点）', () => {
-    expect(CONTEXT_MENU_ITEMS.map((item) => item.id)).toEqual([
+  it('五项齐全，「移动现有照片」在取消之前（阶段 22.3）', () => {
+    const items = blankMenuItems({ hasPhotos: true, hasPlacedPhotos: true });
+    expect(items.map((item) => item.id)).toEqual([
       'add-stop',
       'add-photo-stop',
       'locate-photo',
+      'move-photo',
       'cancel',
     ]);
-    expect(CONTEXT_MENU_ITEMS.every((item) => item.label.length > 0)).toBe(true);
+    expect(items.every((item) => item.label.length > 0)).toBe(true);
+  });
+
+  it('没有照片 / 没有已定位照片时，「移动现有照片」置灰并给理由', () => {
+    const empty = blankMenuItems({ hasPhotos: false, hasPlacedPhotos: false });
+    const moveEmpty = empty.find((item) => item.id === 'move-photo')!;
+    expect(moveEmpty.disabledReason).toBe('照片库为空');
+
+    const unplaced = blankMenuItems({ hasPhotos: true, hasPlacedPhotos: false });
+    const moveUnplaced = unplaced.find((item) => item.id === 'move-photo')!;
+    expect(moveUnplaced.disabledReason).toBe('还没有放到地图上的照片');
+
+    const ready = blankMenuItems({ hasPhotos: true, hasPlacedPhotos: true });
+    expect(ready.find((item) => item.id === 'move-photo')!.disabledReason).toBeUndefined();
   });
 
   it('每一项都有明确的去向（不允许"点了没反应"）', () => {
     expect(resolveContextAction('add-stop')).toEqual({ kind: 'open-stop-form' });
     expect(resolveContextAction('add-photo-stop')).toEqual({ kind: 'open-photo-list' });
     expect(resolveContextAction('locate-photo')).toEqual({ kind: 'pick-photo-from-tray' });
+    expect(resolveContextAction('move-photo')).toEqual({ kind: 'open-move-picker' });
     expect(resolveContextAction('cancel')).toEqual({ kind: 'close' });
   });
 });

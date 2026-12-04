@@ -42,6 +42,21 @@ function baseDraft(): EditableJourney {
   return { ...draft, viewScopeOverride: 'micro' as const };
 }
 
+/** 没有照片的普通站点：**只有它还能左键拖**（照片钉自阶段 22.3 起不可拖）。 */
+function plainDraft(): EditableJourney {
+  const draft = baseDraft();
+  const [first, ...rest] = draft.stops;
+  return {
+    ...draft,
+    stops: [
+      // 照片留着（提供坐标），但去掉缩略图 —— 没有图就是"序号圆点"，
+      // 也就是可拖的普通站点；照片钉自阶段 22.3 起不可拖。
+      { ...first, photos: first.photos.map((item) => ({ ...item, thumbnailDataUrl: '' })) },
+      ...rest,
+    ],
+  };
+}
+
 function pointer(type: 'pointerdown' | 'pointermove' | 'pointerup', x: number, y: number): MouseEvent {
   return new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
 }
@@ -107,9 +122,9 @@ describe('列表与画布共用一份草稿', () => {
     expect(container.querySelector('[aria-label="站点 西湖"]')).toBeNull();
   });
 
-  it('画布拖动 → 列表里那一行显示"已手动定位"', async () => {
+  it('画布拖动普通站点 → 列表里那一行显示"已手动定位"', async () => {
     await act(async () => {
-      root.render(<Both initial={baseDraft()} />);
+      root.render(<Both initial={plainDraft()} />);
     });
     expect(container.textContent).not.toContain('已手动定位');
 

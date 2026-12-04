@@ -175,7 +175,7 @@ describe('左键：绝不新增站点', () => {
 });
 
 describe('右键：菜单确认后才写草稿', () => {
-  it('右键弹菜单，四项齐全', async () => {
+  it('右键弹菜单，五项齐全（阶段 22.3 多了「移动现有照片」）', async () => {
     await render();
     await rightClick(680, 420);
 
@@ -184,7 +184,15 @@ describe('右键：菜单确认后才写草稿', () => {
     const actions = Array.from(container.querySelectorAll('[data-context-action]')).map((node) =>
       node.getAttribute('data-context-action'),
     );
-    expect(actions).toEqual(['add-stop', 'add-photo-stop', 'locate-photo', 'cancel']);
+    expect(actions).toEqual([
+      'add-stop',
+      'add-photo-stop',
+      'locate-photo',
+      'move-photo',
+      'cancel',
+    ]);
+    // 菜单项列表是独立的滚动区：条数多时用户能滚到"取消"
+    expect(menu!.querySelector('[data-scroll-region="context-menu"]')).not.toBeNull();
   });
 
   it('"取消"什么都不做（不建站、不压历史）', async () => {
@@ -308,33 +316,37 @@ describe('照片钉', () => {
     expect(marker.getAttribute('title')).toContain('西湖');
   });
 
-  it('拖动小于阈值不写坐标（按住时的 1~2px 抖动不算编辑）', async () => {
+  it('左键点照片钉：只选中，不改坐标', async () => {
     await render();
     const before = latest.stops[0].manualLat;
     const marker = container.querySelector<HTMLElement>('[aria-label="站点 西湖"]')!;
 
     await act(async () => {
       fireEvent(marker, pointer('pointerdown', 640, 400));
-      fireEvent(marker, pointer('pointermove', 642, 401));
-      fireEvent(marker, pointer('pointerup', 642, 401));
+      fireEvent(marker, pointer('pointerup', 640, 400));
     });
     expect(latest.stops[0].manualLat).toBe(before);
+    // 选中 = inspector 出现
+    expect(container.querySelector('[data-testid="stop-inspector"]')).not.toBeNull();
   });
 
-  it('拖动超过阈值才写坐标，并且只压一条历史', async () => {
+  it('左键拖照片钉 100px：草稿一点都不变（阶段 22.3 起该能力退役）', async () => {
     await render();
+    const before = JSON.stringify(latest.stops[0]);
     const marker = container.querySelector<HTMLElement>('[aria-label="站点 西湖"]')!;
 
     await act(async () => {
       fireEvent(marker, pointer('pointerdown', 640, 400));
       fireEvent(marker, pointer('pointermove', 660, 415));
       fireEvent(marker, pointer('pointermove', 700, 430));
-      fireEvent(marker, pointer('pointermove', 720, 440));
-      fireEvent(marker, pointer('pointerup', 720, 440));
+      fireEvent(marker, pointer('pointerup', 740, 500));
     });
-    expect(latest.stops[0].manualLat).toBeTypeOf('number');
-    // 照片自己的坐标也跟着写（主应用照片库要能看到这个坐标）
-    expect(latest.stops[0].photos[0].locationSource).toBe('user');
+    expect(JSON.stringify(latest.stops[0])).toBe(before);
+    expect(latest.stops[0].manualLat).toBeUndefined();
+    // 撤销栈里也不该多一条"什么都没变"的历史
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-action="undo"]')?.disabled,
+    ).toBe(true);
   });
 });
 

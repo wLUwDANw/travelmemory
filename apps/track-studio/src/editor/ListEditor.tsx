@@ -296,7 +296,8 @@ export function ListEditor({
         </p>
       )}
 
-      <div className="editor-days">
+      {/* 抽屉里的唯一滚动区（阶段 22.3）：底部的尺度 / 播放条不跟着滚走 */}
+      <div className="editor-days" data-scroll-region="list-drawer">
         {groups.map((group) => (
           <section key={group.date || 'unknown'} className="editor-day">
             <h3 className="editor-day-title">

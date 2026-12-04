@@ -1,0 +1,7 @@
+{
+  "fixture": "断桥 / 平湖秋月，相距约 300m（< 2000m 阈值）",
+  "scopeReason": "跨度 339 m，按微观视图逐站显示",
+  "bubbleCount": 0,
+  "markerCount": 2,
+  "note": "跨度小于阈值 → 自动走微观，逐站显示，reason 文案里是\"按微观视图逐站显示\""
+}

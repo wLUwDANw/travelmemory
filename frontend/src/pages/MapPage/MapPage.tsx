@@ -149,18 +149,34 @@ export function MapPage({
   }, [onTripsChanged]);
 
   /**
-   * 小应用在画布上拖了照片 / 点了坐标（阶段 22.1 / 协议 4）。
+   * 小应用在画布上改了照片坐标（阶段 22.1 / 协议 4）。
    *
    * 这里**只落库 + 刷新**，不自己算 UI：`onTripsChanged` 会把照片库和行程重新拉一遍，
-   * 卡片下面的经纬度随之更新。失败要把错误抛回去 —— 桥会转成 `onError` 显示在嵌入层，
-   * 静默失败的后果是用户以为坐标存下了，下次打开又回到老位置。
+   * 卡片下面的经纬度随之更新。失败要把错误抛回去 —— 桥会转成
+   * `onPhotoLocationFailed`，由嵌入层给一条"草稿已保存、同步失败"的可重试提示。
+   *
+   * 阶段 22.3 的两处收紧：
+   * 1. **优先用 `backendPhotoId`**：子应用里的 id 可能来自本机导入，
+   *    拿它去 PATCH 只会换来 404；
+   * 2. 目标不在照片库里就直接拒绝 —— 面板开太久、记录被删都会走到这里，
+   *    与其发一个注定失败的请求，不如立刻把原因说清楚。
    */
   const handleStudioPhotoLocation = useCallback(
-    async (update: { photoId: string; lat: number; lng: number; source: 'user' | 'exif' }) => {
-      await patchPhotoLocation(update.photoId, update.lat, update.lng);
+    async (update: {
+      photoId: string;
+      lat: number;
+      lng: number;
+      source: 'user' | 'exif';
+      backendPhotoId?: string;
+    }) => {
+      const backendId = update.backendPhotoId ?? update.photoId;
+      if (!photos.some((photo) => photo.id === backendId)) {
+        throw new Error(`照片不在主应用照片库：${backendId}`);
+      }
+      await patchPhotoLocation(backendId, update.lat, update.lng);
       await onTripsChanged?.();
     },
-    [onTripsChanged],
+    [onTripsChanged, photos],
   );
 
   /** 待补位置的照片数（W12-2b）。用后端的 `hasLocation`，**不拿 lat 判空**。 */

@@ -19,16 +19,29 @@
 .ctx-menu {
   position: absolute;
   z-index: 46;
-  width: 260px;
+  width: 280px;
+  /* 阶段 22.3：`dvh` 优先（手机地址栏收起/展开时 vh 会算错），`vh` 兜底 */
   max-height: min(70vh, 520px);
+  max-height: min(70dvh, 520px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 6px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   border: 1px solid var(--ed-line);
   border-radius: 14px;
   background: var(--ed-marker-bg);
   box-shadow: 0 18px 44px rgb(2 6 14 / 0.34);
   backdrop-filter: blur(10px);
+}
+
+/* 真正滚动的是**菜单项列表**：信息卡与底部关闭都在它外面，所以不会跟着滚走。
+   条数多时右侧出现常显滚动条（样式见 editorWorkbench.css 的
+   `[data-scroll-region]`）。 */
+.ctx-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 /* ── 底部面板（窄屏） ───────────────────────────────────────── */
@@ -40,6 +53,7 @@
   bottom: 0;
   width: auto;
   max-height: 72vh;
+  max-height: min(72dvh, 560px);
   padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
   border: 0;
   border-radius: 18px 18px 0 0;
@@ -50,10 +64,50 @@
 
 .ctx-header {
   display: flex;
+  align-items: flex-start;
   gap: 10px;
+  flex-shrink: 0;
   padding: 8px 8px 10px;
   margin-bottom: 4px;
   border-bottom: 1px solid var(--ed-line);
+}
+
+/* 「编辑照片信息」的小图标：44×44 太大（会顶掉标题），用 32×32 + 负外边距，
+   点按区仍然够（Android 建议 44，但这里是二级入口，配合整行可点） */
+.ctx-header-edit {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin: -2px -2px 0 auto;
+  padding: 0;
+  color: var(--ed-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ctx-header-edit:hover,
+.ctx-header-edit:focus-visible {
+  color: var(--ed-fg);
+  border-color: var(--ed-line);
+  background: var(--ed-surface-hover);
+  outline: none;
+}
+
+/* 信息卡里的"类型"小标签（用户自己填的，没填就不渲染） */
+.ctx-header-tag {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--ed-accent);
+  border: 1px solid var(--ed-accent);
+  border-radius: 999px;
 }
 
 .ctx-header-thumb {
@@ -203,6 +257,7 @@
 }
 
 .ctx-sheet-close {
+  flex-shrink: 0;
   width: 100%;
   min-height: 44px;
   margin-top: 6px;
@@ -213,4 +268,22 @@
   border: 1px solid var(--ed-line);
   border-radius: 12px;
   cursor: pointer;
+}
+
+/* ── 照片信息编辑（阶段 22.3） ───────────────────────────────── */
+
+.ctx-meta-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 2px 2px;
+}
+
+.ctx-meta-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--ed-muted);
 }

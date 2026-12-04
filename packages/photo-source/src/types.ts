@@ -54,6 +54,20 @@ export interface SystemPhoto {
   sourceKind?: 'user' | 'demo';
   /** 明确不进用户照片库。缺省视作 `false`。 */
   hiddenInLibrary?: boolean;
+  /**
+   * 坐标该同步到哪里（阶段 22.3）。
+   *
+   * `'main-library'` = 照片在主应用后端里，坐标回写得走 PATCH；
+   * `'local-import'` = 本机导入（或旧数据没有标记），只存本应用；
+   * `'demo'` = 演示数据。
+   *
+   * 缺省 = 未知 → 按"不同步"处理。宁可少同步一次（用户可以在主应用里补），
+   * 也不要拿本机照片的 id 去 PATCH 一个不存在的后端记录 —— 那会弹一个
+   * "照片不存在"的红色报错，而用户的坐标其实早就存进草稿了。
+   */
+  syncKind?: 'main-library' | 'local-import' | 'demo';
+  /** 主应用后端的真实照片 id（只有 `main-library` 才有）。 */
+  backendPhotoId?: string;
 }
 
 /** 一个可切换的照片来源。UI 只认这个接口，不关心照片从哪来。 */

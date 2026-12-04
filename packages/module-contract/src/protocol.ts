@@ -122,6 +122,14 @@ export type ChildToHostMessage =
   | {
       type: 'photo-location';
       photoId: string;
+      /**
+       * 主应用后端的真实照片 id（阶段 22.3，可选）。
+       *
+       * 宿主写库时必须优先用它。没有它时（老版本子应用）才退回 `photoId` ——
+       * 这个降级是有代价的：本机导入的照片会被当成主库记录去 PATCH，
+       * 于是 404。所以新版本子应用只在 `syncKind === 'main-library'` 时才发这条消息。
+       */
+      backendPhotoId?: string;
       lat: number;
       lng: number;
       source: 'user' | 'exif';

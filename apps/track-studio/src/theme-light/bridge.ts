@@ -267,8 +267,18 @@ export function sendPhotoLocation(
   lat: number,
   lng: number,
   source: 'user' | 'exif' = 'user',
+  backendPhotoId?: string,
 ): void {
   if (photoId.length === 0) return;
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-  sendToParent({ type: 'photo-location', photoId, lat, lng, source });
+  // 阶段 22.3：能把后端 id 一起带上就带上 —— 宿主写库要用它。
+  // 不带时宿主退回用 `photoId`（老版本兼容），而那条路只对主库照片成立。
+  sendToParent({
+    type: 'photo-location',
+    photoId,
+    ...(backendPhotoId ? { backendPhotoId } : {}),
+    lat,
+    lng,
+    source,
+  });
 }

@@ -740,3 +740,42 @@ body {
   font-size: 12px;
   letter-spacing: 0.08em;
 }
+
+/* ── 常显滚动条（阶段 22.3） ─────────────────────────────────────
+ *
+ * 用户报的是"窗口无法显示完所有内容，但我又无法拖动往下滚动去看下面内容"
+ * （生成信物对话框）以及"很多超出范围的地方没有往下滚动的小条条"。
+ *
+ * 根因不是没写 `overflow-y: auto`，而是**默认滚动条是 overlay 的**：
+ * Windows 上不悬停、不在滚动中就不画，看起来就是"没有滚动条"。
+ * 所以凡是 `.scroll-region` 一律常显 + 可拖，颜色跟随主题（`--muted-foreground`）。
+ */
+
+.scroll-region {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--muted-foreground) / 0.55) transparent;
+  overscroll-behavior: contain;
+}
+
+.scroll-region::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.scroll-region::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scroll-region::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.45);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  /* 触摸屏上太短的滑块捏不住 */
+  min-height: 32px;
+}
+
+.scroll-region::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.7);
+  background-clip: padding-box;
+}

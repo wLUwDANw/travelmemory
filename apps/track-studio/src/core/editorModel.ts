@@ -94,10 +94,29 @@ export interface EditablePhoto {
    * `demo` = 演示数据。
    *
    * 与 `EditableStop.manualLat` 的分工：那个是"这一站在画布上放哪"，
-   * 这个是"这张照片本身在哪"。拖动照片钉会**同时**写两者 —— 用户拖的是照片，
+   * 这个是"这张照片本身在哪"。补坐标会**同时**写两者 —— 用户动的是照片，
    * 但轨迹要按站点走。
    */
   locationSource?: 'exif' | 'user' | 'demo';
+  /**
+   * 坐标同步去哪里（阶段 22.3）。
+   *
+   * - `main-library`：照片在主应用后端里，坐标要 PATCH 回去；
+   * - `local-import`：本机导入，只存在这一趟草稿里，**没有**可回写的后端记录；
+   * - `demo`：演示数据，只影响当前演示。
+   *
+   * 缺省 = 未知。按"不同步"处理（见 `photoSync.ts` 的 `resolvePhotoSync`）：
+   * 把本机照片当成主应用照片去 PATCH，用户看到的就是"照片不存在"的红色报错，
+   * 而他的坐标其实早就存进草稿了。
+   */
+  syncKind?: 'main-library' | 'local-import' | 'demo';
+  /**
+   * 主应用后端的真实照片 id。
+   *
+   * 为什么不直接用 `id`：小应用里的 id 可能来自另一个命名空间（本机导入、演示 fixture）。
+   * 只有 `main-library` 的照片两个值才相同，而**写库必须用后端那一个**。
+   */
+  backendPhotoId?: string;
 }
 
 export interface EditableStop {
@@ -132,6 +151,15 @@ export interface EditableStop {
    * 只影响"怎么画"，不影响播放与导出。
    */
   scopeHint?: ViewScope;
+  /**
+   * 这一站钉子上显示哪张照片（阶段 22.3）。
+   *
+   * 为什么需要它：站里可能有多张照片（同一天同一地点），而"钉子显示哪一张"原先
+   * 隐含是"第一张有缩略图的"。于是"把 B 照片移动到这里"之后，钉子上仍然是 A ——
+   * 用户会认为移动没生效。显式记一个封面，移动照片时顺手写它，所见即所得。
+   * 缺省 = 没指定，回落到第一张有图的。
+   */
+  coverPhotoId?: string;
 }
 
 export interface EditableJourney {
@@ -198,7 +226,15 @@ export function normalize(draft: EditableJourney): EditableJourney {
   const stops = sorted.map((stop) => {
     const next = counters.get(stop.date) ?? 0;
     counters.set(stop.date, next + 1);
-    return stop.order === next ? stop : { ...stop, order: next };
+    let out = stop;
+    if (stop.order !== next) out = { ...out, order: next };
+    // 封面指向一张已经不在这站里的照片（被移除 / 撤销带回了旧值）→ 丢掉，
+    // 否则画布会去找一张不存在的图，钉子退回序号圆点而没有任何解释。
+    if (out.coverPhotoId && !out.photos.some((photo) => photo.id === out.coverPhotoId)) {
+      const { coverPhotoId: _stale, ...rest } = out;
+      out = rest as EditableStop;
+    }
+    return out;
   });
   return { ...draft, stops };
 }
@@ -226,6 +262,10 @@ function toEditablePhoto(photo: SystemPhoto): EditablePhoto {
   };
   if (photo.sourceKind) out.sourceKind = photo.sourceKind;
   if (photo.hiddenInLibrary) out.hiddenInLibrary = true;
+  // 阶段 22.3：同步去向必须跟着照片走完整个链路（桥 → SystemPhoto → 草稿）。
+  // 少带一层，坐标就再也不会回写主应用，而且不会有任何报错。
+  if (photo.syncKind) out.syncKind = photo.syncKind;
+  if (photo.backendPhotoId) out.backendPhotoId = photo.backendPhotoId;
   if (photo.sourceKind === 'demo') out.locationSource = 'demo';
   else if (hasCoordinate(photo.lat, photo.lng)) out.locationSource = 'exif';
   return out;
@@ -301,6 +341,20 @@ export function stopCoordinate(stop: EditableStop): { lat: number; lng: number }
 /** 站点是否已经有落点（UI 用它决定打不打"未定位"标）。 */
 export function stopIsPlaced(stop: EditableStop): boolean {
   return stopCoordinate(stop) !== null;
+}
+
+/**
+ * 这一站钉子上显示的照片（阶段 22.3）。
+ *
+ * 顺序：用户指定的封面 → 第一张有缩略图的 → `null`（画成序号圆点）。
+ * 只在 `editorModel` 里判一次，画布与右键信息卡共用，避免两处各挑一张。
+ */
+export function coverPhotoOf(stop: EditableStop): EditablePhoto | null {
+  if (stop.coverPhotoId) {
+    const pinned = stop.photos.find((photo) => photo.id === stop.coverPhotoId);
+    if (pinned) return pinned;
+  }
+  return stop.photos.find((photo) => photo.thumbnailDataUrl) ?? null;
 }
 
 /* ── 导出给播放器 ───────────────────────────────────────────── */
@@ -585,6 +639,89 @@ export function setPhotoLocation(
     return { ...stop, photos };
   });
   if (!changed) return draft;
+  return normalize({ ...draft, stops });
+}
+
+/**
+ * 改用户给照片写的**标题 / 类型**（阶段 22.3 补 22.2 的前债）。
+ *
+ * 两条规矩：
+ * 1. 空串 = 清空（当"没定义"处理），**不要**退回文件名 —— 文件名是导入时的事实，
+ *    用户把标题删掉的意思是"不显示标题"，不是"改叫 IMG_0421"。
+ * 2. 目标照片不存在时原样返回同一个对象（调用方用 `===` 判"要不要压历史"）。
+ */
+export function setPhotoMeta(
+  draft: EditableJourney,
+  photoId: string,
+  meta: { title?: string; photoType?: string },
+): EditableJourney {
+  const cleanTitle = typeof meta.title === 'string' ? meta.title.trim() : undefined;
+  const cleanType = typeof meta.photoType === 'string' ? meta.photoType.trim() : undefined;
+  let changed = false;
+  const stops = draft.stops.map((stop) => {
+    if (!stop.photos.some((photo) => photo.id === photoId)) return stop;
+    const photos = stop.photos.map((photo) => {
+      if (photo.id !== photoId) return photo;
+      const next: EditablePhoto = { ...photo };
+      if (cleanTitle !== undefined) {
+        if (cleanTitle.length === 0) delete next.title;
+        else next.title = cleanTitle;
+      }
+      if (cleanType !== undefined) {
+        if (cleanType.length === 0) delete next.photoType;
+        else next.photoType = cleanType;
+      }
+      if (next.title === photo.title && next.photoType === photo.photoType) return photo;
+      changed = true;
+      return next;
+    });
+    return { ...stop, photos };
+  });
+  if (!changed) return draft;
+  return normalize({ ...draft, stops });
+}
+
+/**
+ * 把**已经在地图上**的一张照片移动到新位置（阶段 22.3）。
+ *
+ * 与两个相似动作的分工（三者都不新增站点、不复制照片）：
+ *
+ * ```text
+ * setPhotoLocation   补坐标：只写照片自己的坐标，站点位置不变（"这一站还是这一站"）
+ * moveExistingPhoto  移动  ：写照片坐标 + 站点手动坐标 + 把这张设成该站封面
+ * applyStopMove      拖动  ：只写站点手动坐标（普通站点，没有照片）
+ * ```
+ *
+ * 为什么必须一起写站点坐标：照片坐标只决定"照片在哪"，钉子画在**站点**上
+ * （`stopCoordinate`：手动 > 照片）。只改照片的话，钉子纹丝不动 —— 用户点了
+ * "移到这里"却什么都没发生，会再点一次，然后就出现了两个他以为是两个的标记。
+ *
+ * 为什么不新增站：一个 photoId 只能有一个可见标记。这条是硬不变量，
+ * 见 `assertNoDuplicatePhotoMarkers` 与 `PhotoMovePicker` 的测试。
+ */
+export function moveExistingPhoto(
+  draft: EditableJourney,
+  photoId: string,
+  lat: number,
+  lng: number,
+): EditableJourney {
+  if (!hasCoordinate(lat, lng)) return draft;
+  const index = draft.stops.findIndex((stop) => stop.photos.some((photo) => photo.id === photoId));
+  if (index < 0) return draft;
+  const target = draft.stops[index];
+  const photos = target.photos.map((photo) =>
+    photo.id === photoId ? { ...photo, lat, lng, locationSource: 'user' as const } : photo,
+  );
+  const stops = [...draft.stops];
+  stops[index] = {
+    ...target,
+    photos,
+    manualLat: lat,
+    manualLng: lng,
+    // 顺手把"我点的这张"设成封面：这一站可能有好几张照片，不设的话钉子上
+    // 还是原来那张，用户看不出移动生效了。
+    coverPhotoId: photoId,
+  };
   return normalize({ ...draft, stops });
 }
 

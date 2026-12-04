@@ -165,3 +165,71 @@
   border: 0;
   background: hsl(var(--background, 0 0% 100%));
 }
+
+/* ── 坐标同步失败（阶段 22.3） ───────────────────────────────────
+ *
+ * 位置在**底部居中**，不是屏幕中间：这条提示的意思是"草稿还在，只是有一条
+ * 记录没同步"，它不该挡住地图、也不该像致命错误那样占住视线中央。
+ * 三条按钮横排（窄屏换行），"重试"是主按钮。
+ */
+
+.studio-embed-sync {
+  position: absolute;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 22;
+  width: min(440px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid hsl(var(--border, 0 0% 88%));
+  background: hsl(var(--background, 0 0% 100%) / 0.97);
+  box-shadow: 0 16px 40px rgb(15 23 42 / 0.22);
+}
+
+.studio-embed-sync-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: hsl(var(--foreground, 48 8% 13%));
+  word-break: break-word;
+}
+
+.studio-embed-sync-body {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: hsl(var(--muted-foreground, 0 0% 42%));
+  word-break: break-word;
+}
+
+.studio-embed-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* 44px 高：手指点得中，横排三个也不会挤成一条缝 */
+.studio-embed-sync-btn {
+  min-height: 36px;
+  padding: 0 12px;
+  font-family: inherit;
+  font-size: 12px;
+  color: hsl(var(--foreground, 48 8% 13%));
+  background: transparent;
+  border: 1px solid hsl(var(--border, 0 0% 88%));
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.studio-embed-sync-btn:hover {
+  background: hsl(var(--secondary, 60 5% 95%));
+}
+
+.studio-embed-sync-btn.is-primary {
+  color: hsl(var(--primary-foreground, 0 0% 100%));
+  background: hsl(var(--primary, 164 41% 31%));
+  border-color: transparent;
+}

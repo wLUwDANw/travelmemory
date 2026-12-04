@@ -112,39 +112,44 @@ export function ContextMenu({
       >
         {header ? <div className="ctx-header">{header}</div> : null}
 
-        {panel ? (
-          <div className="ctx-panel">{panel}</div>
-        ) : (
-          <ul className="ctx-list">
-            {items.map((item) => {
-              const disabled = item.disabledReason !== undefined;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={`ctx-item${item.danger ? ' ctx-item--danger' : ''}${
-                      disabled ? ' is-disabled' : ''
-                    }`}
-                    data-context-action={item.id}
-                    data-testid={item.testId}
-                    aria-disabled={disabled}
-                    title={item.disabledReason ?? item.hint}
-                    onClick={() => {
-                      if (disabled) return;
-                      onPick(item.id);
-                    }}
-                  >
-                    <span className="ctx-item-label">{item.label}</span>
-                    <span className="ctx-item-hint">
-                      {item.disabledReason ?? item.hint ?? ''}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+        {/* 滚动区（阶段 22.3）：信息卡与底部"关闭"都在它外面 ——
+            用户滚到第 20 项时仍然看得见抬头，也仍然能一键关掉。
+            属性 `data-scroll-region` 是统一滚动条样式的钩子（见 editorWorkbench.css）。 */}
+        <div className="ctx-body" data-scroll-region="context-menu">
+          {panel ? (
+            <div className="ctx-panel">{panel}</div>
+          ) : (
+            <ul className="ctx-list">
+              {items.map((item) => {
+                const disabled = item.disabledReason !== undefined;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`ctx-item${item.danger ? ' ctx-item--danger' : ''}${
+                        disabled ? ' is-disabled' : ''
+                      }`}
+                      data-context-action={item.id}
+                      data-testid={item.testId}
+                      aria-disabled={disabled}
+                      title={item.disabledReason ?? item.hint}
+                      onClick={() => {
+                        if (disabled) return;
+                        onPick(item.id);
+                      }}
+                    >
+                      <span className="ctx-item-label">{item.label}</span>
+                      <span className="ctx-item-hint">
+                        {item.disabledReason ?? item.hint ?? ''}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
 
         {sheet ? (
           <button type="button" className="ctx-sheet-close" onClick={onClose}>

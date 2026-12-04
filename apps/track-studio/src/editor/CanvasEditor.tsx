@@ -32,18 +32,20 @@ import {
 import {
   applyStopMove,
   clusterCoverPhotoId,
+  coverPhotoOf,
   insertStopAfter,
+  moveExistingPhoto,
   removeStop,
   renameStop,
   resetStopLocation,
-  setPhotoLocation,
+  setPhotoMeta,
   setTransport,
   stopCoordinate,
   type EditableJourney,
   type EditableStop,
 } from '../core/editorModel';
 import { haversine } from '@travelmemory/geo';
-import { fitView, screenToWgs84, stopToScreen } from './canvasGeometry';
+import { fitView, screenToWgs84, stopToScreen, type FitSignal } from './canvasGeometry';
 import { gridMapFactory } from '../map/editorMap';
 import type { EditorMapController, MapFactory, MapView, ScreenPoint } from '../map/types';
 import {
@@ -62,7 +64,7 @@ import {
 } from '../core/viewScope';
 import {
   CONFIRM_COPY,
-  CONTEXT_MENU_ITEMS,
+  blankMenuItems,
   formatCoord,
   isDragGesture,
   legMenuItems,
@@ -70,6 +72,7 @@ import {
   type ContextAction,
 } from './workbenchCommands';
 import { ContextMenu } from './ContextMenu';
+import { PhotoMovePicker } from './PhotoMovePicker';
 import { useWorkbenchInteractions } from './useWorkbenchInteractions';
 import './editor.css';
 import './editorWorkbench.css';
@@ -106,6 +109,10 @@ export interface CanvasEditorProps {
   onCancelPlacing?: () => void;
   /** 打开照片托盘（抽屉）。不传则不显示那个按钮。 */
   onOpenPhotoTray?: () => void;
+  /** 让一张照片进入"点地图补坐标"状态（移动选择器里点未定位照片时用）。 */
+  onLocatePhoto?: (photoId: string) => void;
+  /** 「回到全程」：唯一允许**用户显式**把视野重新装进全部站点的按钮。 */
+  onFitAll?: () => void;
   /** 托盘里还剩几张没定位（给按钮上的角标）。 */
   pendingPhotoCount?: number;
   /** 托盘里选中的照片：画布上对应站点加一圈高亮。 */
@@ -121,12 +128,17 @@ export interface CanvasEditorProps {
    * 嵌入入口传在线瓦片版（`src/online/tilesMap.ts`），失败时它自己降级。
    */
   mapFactory?: MapFactory;
-  /** 递增即"回到全程"：选来源、导入照片、点按钮都加一。 */
-  fitSignal?: number;
+  /** 递增即"回到全程"：选来源、导入照片、点按钮都加一（阶段 22.3 起也带理由）。 */
+  fitSignal?: number | FitSignal;
   /** 右键菜单"添加照片站点 / 在此处补坐标"的落点回调。 */
   onPlacePhotoAt?: (photoId: string, lat: number, lng: number) => void;
   onPickPhotoAt?: (lat: number, lng: number) => void;
-  /** 拖动照片钉之后：把这张照片的新坐标通知出去（嵌入时回传主应用）。 */
+  /**
+   * 一张照片被移动到新位置（阶段 22.3）。
+   *
+   * 阶段 22.2 时它是"拖动照片钉松手"，22.3 起左键拖动退役，改由
+   * 「右键 → 移动现有照片」触发。语义不变：**把坐标回传宿主**（嵌入时写主库）。
+   */
   onPhotoMoved?: (photoId: string, lat: number, lng: number) => void;
   /** 未提交的输入（站点名等），由父组件的导航栈保存。 */
   textDrafts?: Record<string, string>;
@@ -168,6 +180,8 @@ export function CanvasEditor({
   onPlacePhoto,
   onCancelPlacing,
   onOpenPhotoTray,
+  onLocatePhoto,
+  onFitAll,
   pendingPhotoCount = 0,
   highlightedPhotoId = null,
   backLabel = '← 返回',
@@ -194,7 +208,6 @@ export function CanvasEditor({
   /** 按下时的指针与"尖角相对指针"的偏移：拖动时不跳位。 */
   const dragRef = useRef<{
     id: string;
-    photoId: string | null;
     startX: number;
     startY: number;
     grabDx: number;
@@ -203,7 +216,6 @@ export function CanvasEditor({
   } | null>(null);
   const previewRef = useRef<EditableJourney | null>(null);
   const dragStartRef = useRef<EditableJourney | null>(null);
-  const lastPointRef = useRef<{ lat: number; lng: number } | null>(null);
 
   const [view, setView] = useState<MapView>(() => {
     const initial = fitView(placedPoints(draft), FALLBACK_SIZE, { padding: FIT_PADDING });
@@ -228,8 +240,20 @@ export function CanvasEditor({
     | { kind: 'leg'; fromId: string; toId: string; at: { x: number; y: number } }
     | null
   >(null);
-  /** 菜单的二级面板：选交通方式 / 改站名。 */
-  const [mapPanel, setMapPanel] = useState<'transport' | 'rename' | null>(null);
+  /** 菜单的二级面板：选交通方式 / 改站名 / 改照片信息。 */
+  const [mapPanel, setMapPanel] = useState<'transport' | 'rename' | 'meta' | null>(null);
+  /** 「移动现有照片」：右键落点（null = 选择器关着）。 */
+  const [moveTarget, setMoveTarget] = useState<{ lat: number; lng: number } | null>(null);
+  /** 一行临时回执（"已移动到该位置"）：动作完成要有可见结果，不能静默。 */
+  const [flash, setFlash] = useState<string | null>(null);
+  /**
+   * 照片信息输入中的半截文字（阶段 22.3）。
+   *
+   * 为什么同时写本地 state 与 `textDrafts`：`textDrafts` 是父组件导航栈里的
+   * 跨层保存（关菜单、切抽屉都还在）；本地这一份保证**没传 textDrafts 的场合**
+   * （组件单测）也能用。读取时本地优先。
+   */
+  const [metaDrafts, setMetaDrafts] = useState<Record<string, string>>({});
   /** 二次确认（清空 / 删站 / 拆组）。 */
   const [confirm, setConfirm] = useState<'clear' | 'removeStop' | 'removeNext' | 'split' | null>(null);
   /** 确认框要作用在哪个站（删除后一站时与 `mapMenu` 解耦）。 */
@@ -240,7 +264,6 @@ export function CanvasEditor({
   const insertAfterRef = useRef<string | null>(null);
   const [insertHint, setInsertHint] = useState(false);
 
-  const fittedRef = useRef(false);
   const placingRef = useRef<string | null>(placingPhotoId);
   placingRef.current = placingPhotoId;
   const placePhotoRef = useRef(onPlacePhoto);
@@ -257,6 +280,7 @@ export function CanvasEditor({
     onCommit,
     onPlacePhotoAt: (photoId, lat, lng) => onPlacePhotoAt?.(photoId, lat, lng),
     onPickPhotoAt: (lat, lng) => onPickPhotoAt?.(lat, lng),
+    onMovePhotoAt: (lat, lng) => setMoveTarget({ lat, lng }),
     textDrafts,
     onTextDraftChange,
   });
@@ -297,7 +321,6 @@ export function CanvasEditor({
     });
     controllerRef.current = controller;
     setMapReady(true);
-    if (placedPoints(draftRef.current).length > 0) fittedRef.current = true;
 
     controller.onClick((lng, lat) => {
       // 左键点地图：**绝不新增站点**（阶段 22.1）。只有三种合法语义：
@@ -405,37 +428,30 @@ export function CanvasEditor({
     [fallbackProj],
   );
 
-  /* ── fit：选来源 / 导入照片 / 点"回到全程" ───────────────── */
-  useEffect(() => {
-    const controller = controllerRef.current;
-    if (!controller) return;
-    const points = placedPoints(draftRef.current);
-    if (points.length === 0) return;
-    controller.fit(points, { padding: FIT_PADDING, maxZoom: 16 });
-    fittedRef.current = true;
-  }, [fitSignal]);
-
-  /**
-   * 数据后到时补一次 fit（只做一次）。
+  /* ── fit：只在调用方显式要求时（阶段 22.3） ────────────────
    *
-   * 嵌入版的时序是"组件先挂载（草稿空）→ 几百毫秒后照片才通过桥进来"。
-   * 不补这一步，站点会落在屏幕外（用户看到的是"一片空白地图"）。
-   * `size` 只作为"测量完成"的触发信号，真正的视口尺寸由控制器自己量。
+   * 白名单（`FitReason`）：选来源 / 导入带坐标的照片 / 点"回到全程" /
+   * 用户点"定位过去" / 首次挂载时草稿里已经有坐标。
+   *
+   * 被**删掉**的那条是 `[draft, size, mapReady]` 的被动 fit —— 它是"放一张照片
+   * 视图就突然放大"的根因：草稿一变就想把视野装进去，把用户刚调好的镜头冲掉。
+   * 嵌入版的晚到数据现在由宿主在 init 之后显式加一，不再依赖草稿监听。
    */
+  const fitSeq = typeof fitSignal === 'number' ? fitSignal : fitSignal?.seq ?? 0;
+
   useEffect(() => {
-    if (fittedRef.current) return;
+    if (fitSeq <= 0) return;
     const controller = controllerRef.current;
     if (!controller) return;
     const points = placedPoints(draftRef.current);
     if (points.length === 0) return;
     controller.fit(points, { padding: FIT_PADDING, maxZoom: 16 });
-    fittedRef.current = true;
-  }, [draft, size, mapReady]);
+  }, [fitSeq]);
 
   /* ── 拖动 / 点击 ─────────────────────────────────────────── */
 
   const beginDrag = useCallback(
-    (stop: EditableStop, photoId: string | null, clientX: number, clientY: number): void => {
+    (stop: EditableStop, clientX: number, clientY: number): void => {
       const point = stopCoordinate(stop);
       const at = point ? toScreen(point.lng, point.lat) : { x: 0, y: 0 };
       const rect = hostRef.current?.getBoundingClientRect();
@@ -445,7 +461,6 @@ export function CanvasEditor({
       const grabDy = rect ? clientY - (rect.top + at.y) : 0;
       dragRef.current = {
         id: stop.id,
-        photoId,
         startX: clientX,
         startY: clientY,
         grabDx,
@@ -454,7 +469,6 @@ export function CanvasEditor({
       };
       dragStartRef.current = draftRef.current;
       previewRef.current = null;
-      lastPointRef.current = null;
     },
     [toScreen],
   );
@@ -473,13 +487,7 @@ export function CanvasEditor({
         clientX - drag.grabDx,
         clientY - drag.grabDy,
       );
-      lastPointRef.current = point;
-      let next = applyStopMove(draftRef.current, drag.id, point.lat, point.lng);
-      if (drag.photoId) {
-        // 拖动的是"照片钉"：站点落点与照片自身坐标一起写。
-        // 只写站点的话，主应用照片库里的坐标不会变（用户会以为白拖了）。
-        next = setPhotoLocation(next, drag.photoId, point.lat, point.lng);
-      }
+      const next = applyStopMove(draftRef.current, drag.id, point.lat, point.lng);
       previewRef.current = next;
       onPreview(next);
     },
@@ -491,13 +499,10 @@ export function CanvasEditor({
     dragRef.current = null;
     const previewed = previewRef.current;
     const start = dragStartRef.current;
-    const point = lastPointRef.current;
     previewRef.current = null;
     dragStartRef.current = null;
-    lastPointRef.current = null;
     if (!drag?.moved) return;
     onCommit(previewed ?? draftRef.current, start ?? undefined);
-    if (drag.photoId && point) onPhotoMovedRef.current?.(drag.photoId, point.lat, point.lng);
   }, [onCommit]);
 
   /* ── 双尺度派生视图（阶段 21） ─────────────────────────────── */
@@ -570,8 +575,14 @@ export function CanvasEditor({
       }
       return null;
     }
-    return menuStop?.photos.find((photo) => photo.thumbnailDataUrl)?.id ?? null;
+    return menuStop ? (coverPhotoOf(menuStop)?.id ?? null) : null;
   })();
+  /** 信息卡要显示的这张照片（标题 / 类型 / 缩略图都从它取）。 */
+  const menuPhoto = menuPhotoId
+    ? ((menuCluster?.members ?? (menuStop ? [menuStop] : []))
+        .flatMap((member) => member.photos)
+        .find((item) => item.id === menuPhotoId) ?? null)
+    : null;
   const menuAnchor = menuCluster ? menuCluster.center : menuStop ? stopCoordinate(menuStop) : null;
 
   const closeMapMenu = useCallback((): void => {
@@ -598,6 +609,10 @@ export function CanvasEditor({
     }
     if (id === 'rename') {
       setMapPanel('rename');
+      return;
+    }
+    if (id === 'edit-meta') {
+      if (menuPhotoId) openMetaPanel(menuPhotoId);
       return;
     }
     if (id === 'copy-coord') {
@@ -681,6 +696,56 @@ export function CanvasEditor({
 
   const tip = providerNotice ?? (degraded ? '在线底图不可用，已降级为离线底图' : null);
 
+  /* 回执自动消失：3 秒够看见，又不留一条永远挂着的横幅 */
+  useEffect(() => {
+    if (!flash) return;
+    const timer = window.setTimeout(() => setFlash(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [flash]);
+
+  /* ── 照片信息（标题 / 类型）────────────────────────────────── */
+
+  const metaKey = (photoId: string, field: 'title' | 'type'): string => `photo-${field}:${photoId}`;
+  const metaValue = (photoId: string, field: 'title' | 'type', fallback: string): string =>
+    metaDrafts[metaKey(photoId, field)] ?? textDrafts?.[metaKey(photoId, field)] ?? fallback;
+  const setMetaValue = (photoId: string, field: 'title' | 'type', value: string): void => {
+    setMetaDrafts((prev) => ({ ...prev, [metaKey(photoId, field)]: value }));
+    onTextDraftChange?.(metaKey(photoId, field), value);
+  };
+
+  /** 打开信息编辑面板：把当前值种进草稿键（没种就会显示空输入框）。 */
+  const openMetaPanel = (photoId: string): void => {
+    const photo = draft.stops
+      .flatMap((stop) => stop.photos)
+      .find((item) => item.id === photoId);
+    if (!photo) return;
+    if (!(metaKey(photoId, 'title') in metaDrafts) && textDrafts?.[metaKey(photoId, 'title')] === undefined) {
+      setMetaValue(photoId, 'title', photo.title ?? '');
+    }
+    if (!(metaKey(photoId, 'type') in metaDrafts) && textDrafts?.[metaKey(photoId, 'type')] === undefined) {
+      setMetaValue(photoId, 'type', photo.photoType ?? '');
+    }
+    setMapPanel('meta');
+  };
+
+  /* ── 移动现有照片（阶段 22.3）─────────────────────────────── */
+
+  const movePhoto = (photoId: string): void => {
+    const target = moveTarget;
+    if (!target) return;
+    const next = moveExistingPhoto(draft, photoId, target.lat, target.lng);
+    setMoveTarget(null);
+    // 找不到这张 / 坐标没变：原样返回同一个对象，那就什么都不写（不留空历史）
+    if (next === draft) {
+      setFlash('这张照片已经在这个位置');
+      return;
+    }
+    onCommit(next);
+    onPhotoMovedRef.current?.(photoId, target.lat, target.lng);
+    // 一次操作只压一条历史；不动视野（fit 白名单见文件头）
+    setFlash('已把这张照片移动到该位置');
+  };
+
   return (
     <div className="canvas-editor">
       <div className="canvas-stage">
@@ -690,6 +755,7 @@ export function CanvasEditor({
           data-testid="canvas-map"
           data-size={`${size.width}x${size.height}`}
           data-map-kind={controllerRef.current?.kind ?? 'grid'}
+          data-map-ready={mapReady ? 'true' : 'false'}
         />
 
         <svg className="canvas-lines" width={size.width} height={size.height} aria-hidden="true">
@@ -818,17 +884,21 @@ export function CanvasEditor({
           if (!point) return null;
           const screen = toScreen(point.lng, point.lat);
           const active = stop.id === selectedId;
-          const coverPhoto = stop.photos.find((photo) => photo.thumbnailDataUrl) ?? null;
+          // 阶段 22.3：封面由草稿显式指定（`coverPhotoOf`），移动照片时顺手改它，
+          // 这样"我刚移动的那张"立刻出现在钉子上。
+          const coverPhoto = coverPhotoOf(stop);
           const highlighted = highlightedPhotoStopId === stop.id;
           const photos = stop.photos.length;
+          /** 有图 = 照片钉（**不可拖**）；没图 = 普通站（可拖，只改站点坐标）。 */
+          const isPhotoPin = coverPhoto !== null;
           return (
             <button
               key={stop.id}
               type="button"
               // `stop-pin` 负责布局（尖角朝下），`stop-marker` 是既有样式与测试的锚点
-              className={`stop-marker stop-pin${active ? ' stop-marker--active' : ''}${
-                highlighted ? ' stop-marker--highlight' : ''
-              }`}
+              className={`stop-marker stop-pin${isPhotoPin ? ' stop-pin--photo' : ''}${
+                active ? ' stop-marker--active' : ''
+              }${highlighted ? ' stop-marker--highlight' : ''}`}
               style={{ left: screen.x, top: screen.y }}
               // 地名只进 aria/title：用户要求"默认只显示图片，不显示名字"
               aria-label={`站点 ${stop.name}`}
@@ -854,14 +924,18 @@ export function CanvasEditor({
               }}
               onPointerDown={(event) => {
                 event.stopPropagation();
+                setSelectedClusterId(null);
+                setSelectedId(stop.id);
+                // 阶段 22.3：**照片钉左键不再拖动**。
+                // 原来的拖动在真机上一直在误伤（按住想看一眼 → 位置被挪了几米，
+                // 还多一条历史）。移动改走「空白右键 → 移动现有照片」。
+                if (isPhotoPin) return;
                 try {
                   (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
                 } catch {
                   // jsdom 没有指针捕获：拖动逻辑不依赖它
                 }
-                beginDrag(stop, coverPhoto?.id ?? null, event.clientX, event.clientY);
-                setSelectedClusterId(null);
-                setSelectedId(stop.id);
+                beginDrag(stop, event.clientX, event.clientY);
               }}
               onPointerMove={(event) => {
                 if (dragRef.current?.id !== stop.id) return;
@@ -910,7 +984,12 @@ export function CanvasEditor({
         <ContextMenu
           open={interactions.menu !== null}
           at={interactions.menu ? interactions.menu.point : null}
-          items={CONTEXT_MENU_ITEMS.map((item) => ({ id: item.id, label: item.label, hint: item.hint }))}
+          items={blankMenuItems({
+            hasPhotos: draft.stops.some((stop) => stop.photos.length > 0),
+            hasPlacedPhotos: items.some(
+              (item) => item.kind === 'stop' && item.stop.photos.length > 0,
+            ),
+          })}
           onPick={(id) => interactions.choose(id as ContextAction)}
           onClose={interactions.closeMenu}
           panel={
@@ -943,7 +1022,7 @@ export function CanvasEditor({
                 {interactions.unplacedPhotos.length === 0 ? (
                   <p className="fl-empty">没有待定位的照片</p>
                 ) : (
-                  <ul className="ctx-thumbs">
+                  <ul className="ctx-thumbs" data-scroll-region="context-photos">
                     {interactions.unplacedPhotos.map((photo) => (
                       <li key={photo.id}>
                         <button
@@ -967,26 +1046,6 @@ export function CanvasEditor({
             ) : null
           }
         />
-
-        {/* 空态：地图是空的，用户不知道该点哪里。给"加照片"和"右键放站"两条明确的路。 */}
-        {draft.stops.length === 0 && (
-          <div className="canvas-empty">
-            <p className="canvas-empty-title">这张旅程还是空的</p>
-            <p>
-              先导入照片，按拍摄时间自动排成轨迹；也可以在地图上<b>右键</b>手动放一个站。
-            </p>
-            {onAddPhotos && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={onAddPhotos}
-                data-action="add-photos"
-              >
-                选择照片
-              </button>
-            )}
-          </div>
-        )}
 
       </div>
 
@@ -1089,11 +1148,31 @@ export function CanvasEditor({
               />
             </svg>
           </button>
+          {onFitAll && (
+            <button
+              type="button"
+              className="dock-icon"
+              onClick={onFitAll}
+              data-action="fit-all"
+              title="回到全程（把视野装进所有站点）"
+              aria-label="回到全程"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
+                <path
+                  d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+          )}
           {onClear && (
             <button
               type="button"
-              className="dock-icon dock-icon--danger"
-              onClick={() => {
+              className="dock-icon dock-icon--danger"              onClick={() => {
                 setConfirm('clear');
                 setConfirmTarget(null);
                 closeMapMenu();
@@ -1163,6 +1242,23 @@ export function CanvasEditor({
             }}
           >
             {toast}
+          </FloatingChip>
+        ) : null}
+
+        {/* 画布自己的短回执（"已把这张照片移动到该位置"）：
+            父组件的 toast 由父组件管，画布内部的动作用这一条，避免两套文案打架 */}
+        {flash ? (
+          <FloatingChip
+            tone="accent"
+            testId="canvas-flash"
+            style={{
+              position: 'absolute',
+              left: '50%',
+              bottom: toast ? '104px' : '64px',
+              transform: 'translateX(-50%)',
+            }}
+          >
+            {flash}
           </FloatingChip>
         ) : null}
 
@@ -1252,23 +1348,21 @@ export function CanvasEditor({
             mapMenu?.kind === 'pin' ? (
               <div className="ctx-photo">
                 <span className="ctx-header-thumb">
-                  {menuPhotoId
-                    ? (() => {
-                        const photo = (menuCluster?.members ?? (menuStop ? [menuStop] : []))
-                          .flatMap((member) => member.photos)
-                          .find((item) => item.id === menuPhotoId);
-                        return photo?.thumbnailDataUrl ? (
-                          <img src={photo.thumbnailDataUrl} alt="" />
-                        ) : null;
-                      })()
-                    : null}
+                  {menuPhoto?.thumbnailDataUrl ? <img src={menuPhoto.thumbnailDataUrl} alt="" /> : null}
                 </span>
                 <span className="ctx-header-body">
                   <span className="ctx-header-title">
                     {menuCluster
                       ? `站点组 · ${menuCluster.members.length} 站 / ${menuCluster.photoCount} 张`
-                      : (menuStop?.name ?? '站点')}
+                      : (menuPhoto?.title?.trim() || menuStop?.name || '站点')}
                   </span>
+                  {/* 用户起过标题时，站点名退到第二行 —— 两个信息都在，主次分明 */}
+                  {!menuCluster && menuPhoto?.title && menuStop ? (
+                    <span className="ctx-header-meta">{menuStop.name}</span>
+                  ) : null}
+                  {menuPhoto?.photoType ? (
+                    <span className="ctx-header-tag">{menuPhoto.photoType}</span>
+                  ) : null}
                   {menuCluster ? (
                     <span className="ctx-header-meta">
                       {menuCluster.members.map((member) => member.name).join(' · ')}
@@ -1278,6 +1372,27 @@ export function CanvasEditor({
                     📍 {formatCoord(menuAnchor?.lat, menuAnchor?.lng)}
                   </span>
                 </span>
+                {menuPhotoId ? (
+                  <button
+                    type="button"
+                    className="ctx-header-edit"
+                    data-action="edit-photo-meta"
+                    aria-label="编辑照片信息"
+                    title="编辑照片信息（标题 / 类型）"
+                    onClick={() => openMetaPanel(menuPhotoId)}
+                  >
+                    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                      <path
+                        d="M4 20h4l10-10a2.8 2.8 0 0 0-4-4L4 16v4Z"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                ) : null}
               </div>
             ) : mapMenu?.kind === 'leg' ? (
               <div className="ctx-header-body">
@@ -1369,8 +1484,77 @@ export function CanvasEditor({
                   </button>
                 </div>
               </div>
+            ) : mapPanel === 'meta' && menuPhotoId ? (
+              /* 阶段 22.3：照片信息编辑（22.2 只做了字段与显示，没有入口）。
+                 只有「保存」才写回草稿；关掉菜单再打开，半截输入还在。 */
+              <div className="ctx-meta-form">
+                <label className="ctx-meta-label" htmlFor="photo-meta-title">
+                  标题
+                  <input
+                    id="photo-meta-title"
+                    className="fl-input"
+                    data-testid="photo-meta-title"
+                    placeholder={menuStop?.name ?? '给这张照片起个名字'}
+                    value={metaValue(menuPhotoId, 'title', '')}
+                    onChange={(event) => setMetaValue(menuPhotoId, 'title', event.target.value)}
+                  />
+                </label>
+                <label className="ctx-meta-label" htmlFor="photo-meta-type">
+                  类型
+                  <input
+                    id="photo-meta-type"
+                    className="fl-input"
+                    data-testid="photo-meta-type"
+                    placeholder="门票 / 住宿 / 美食…"
+                    value={metaValue(menuPhotoId, 'type', '')}
+                    onChange={(event) => setMetaValue(menuPhotoId, 'type', event.target.value)}
+                  />
+                </label>
+                <div className="ctx-form-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    data-action="cancel-photo-meta"
+                    onClick={() => setMapPanel(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    data-action="save-photo-meta"
+                    onClick={() => {
+                      onCommit(
+                        setPhotoMeta(draft, menuPhotoId, {
+                          title: metaValue(menuPhotoId, 'title', ''),
+                          photoType: metaValue(menuPhotoId, 'type', ''),
+                        }),
+                      );
+                      setMapPanel(null);
+                    }}
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
             ) : null
           }
+        />
+
+        {/* 「移动现有照片」选择器（阶段 22.3）：浮层，不卸载地图、不改视野 */}
+        <PhotoMovePicker
+          open={moveTarget !== null}
+          target={moveTarget}
+          draft={draft}
+          query={textDrafts?.['move-photo-query'] ?? ''}
+          onQueryChange={(next) => onTextDraftChange?.('move-photo-query', next)}
+          onPick={movePhoto}
+          onLocate={(photoId) => {
+            // 未定位的照片不能"移动"，但可以顺手进入补坐标态 —— 比什么都不发生好
+            setMoveTarget(null);
+            onLocatePhoto?.(photoId);
+          }}
+          onClose={() => setMoveTarget(null)}
         />
 
         {/* 二次确认：清空 / 删站 / 拆组都从这里走 */}

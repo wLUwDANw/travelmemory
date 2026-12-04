@@ -60,7 +60,7 @@ export function ShareDialog({ open, onOpenChange, trips, onViewOnMap, section }:
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4">
+        <div className="scroll-region min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4">
           <SharePage trips={trips} onViewOnMap={onViewOnMap} />
         </div>
       </DialogContent>

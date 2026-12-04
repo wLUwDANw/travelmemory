@@ -7,6 +7,57 @@
  * 依赖 `ui/floating/floating.css` 的 `.fl-*` 原语；这里只负责"摆在哪"。
  */
 
+/* ── 可滚动区域（阶段 22.3） ───────────────────────────────────
+ *
+ * 用户报的是"很多超出范围的地方没有往下滚动的小条条，比如照片托盘里右键没有"。
+ * 根因不是没写 `overflow-y: auto`（写了很多处），而是**默认滚动条是 overlay 的**：
+ * Windows / Android 上不悬停、不在滚动中就不显示，用户看到的就是"没有条"。
+ *
+ * 所以这里统一一条规则：任何标了 `data-scroll-region` 的容器都
+ *   1) 常显滚动条（`scrollbar-width: thin` + 自绘 thumb）；
+ *   2) 可拖（thumb 有最小高度、不是装饰画）；
+ *   3) 滚动不外溢（`overscroll-behavior: contain`，滚到底不会带动外层抽屉）。
+ *
+ * 用属性选择器而不是列一串类名：新加一个滚动容器只要写
+ * `data-scroll-region="xxx"` 就自动得到同一套样式，不会又漏一处。
+ */
+[data-scroll-region] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ed-scrollbar-thumb) var(--ed-scrollbar-track);
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+[data-scroll-region]::-webkit-scrollbar {
+  width: var(--ed-scrollbar-size, 8px);
+  height: var(--ed-scrollbar-size, 8px);
+}
+
+[data-scroll-region]::-webkit-scrollbar-track {
+  background: var(--ed-scrollbar-track, transparent);
+  border-radius: 999px;
+}
+
+[data-scroll-region]::-webkit-scrollbar-thumb {
+  /* 透明边框 + `background-clip: padding-box`：让滑块比轨道窄一点，
+     看起来是"一根条"而不是"一整块填满的色块" */
+  background: var(--ed-scrollbar-thumb, rgba(120, 140, 170, 0.55));
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  /* 最小可拖高度：太短的 thumb 在触摸屏上根本捏不住 */
+  min-height: 32px;
+}
+
+[data-scroll-region]::-webkit-scrollbar-thumb:hover {
+  background: var(--ed-scrollbar-thumb-hover, rgba(120, 140, 170, 0.78));
+  background-clip: padding-box;
+}
+
+[data-scroll-region]::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 /* 地图铺满，外壳不再占一行 */
 .canvas-editor,
 .editor {
@@ -200,13 +251,32 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* 撑满抽屉内容区，body 自己滚：header 与底部操作条不能跟着滚走 */
+  height: 100%;
+  min-height: 0;
   padding: 10px 10px 12px;
+  overflow: hidden;
+}
+
+/* 抽屉里放托盘时，外层 body 不再滚（否则两层滚动条打架） */
+.fl-drawer-body:has(> .photo-tray) {
+  overflow: hidden;
+}
+
+/* 真正滚动的只有缩略图墙 */
+.photo-tray-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  /* 右侧留一点给滚动条，否则最后一列缩略图被条压住 2px */
+  padding-right: 2px;
 }
 
 .photo-tray-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  flex-shrink: 0;
   font-size: 11px;
   color: var(--ed-muted);
 }
@@ -428,6 +498,17 @@
 
 .stop-pin:active {
   cursor: grabbing;
+}
+
+/* 阶段 22.3：照片钉**不可拖**，光标必须是"可点"而不是"可抓"。
+   新的手型是在告诉用户："点它是选中，不是挪它。"
+
+   选择器要写两个类：`.stop-marker.stop-pin { cursor: grab }` 在上面，
+   单写 `.stop-pin--photo` 权重不够，会被它压住（实测 cursor 仍是 grab）。 */
+.stop-marker.stop-pin--photo,
+.stop-marker.stop-pin--photo:active {
+  cursor: pointer;
+  touch-action: manipulation;
 }
 
 /* 照片本身：圆角矩形（不是圆）—— 圆角矩形更像"一张照片"，圆形像"头像" */
@@ -766,6 +847,195 @@
   gap: 8px;
 }
 
+/* ── 「移动现有照片」选择器（阶段 22.3） ─────────────────────── */
+
+.move-photo-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: auto;
+}
+
+.move-photo-scrim {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: rgb(2 6 14 / 0.4);
+  cursor: default;
+}
+
+/* 居中卡片：手机上靠 `max-height` + 内部滚动扛住小屏，不做成一整页 */
+.move-photo-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(420px, 100%);
+  max-height: min(78vh, 600px);
+  max-height: min(78dvh, 600px);
+  padding: 14px;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line);
+  border-radius: 16px;
+  box-shadow: 0 22px 56px rgb(2 6 14 / 0.4);
+  overflow: hidden;
+}
+
+.move-photo-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.move-photo-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ed-fg);
+}
+
+.move-photo-sub {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ed-muted);
+}
+
+.move-photo-sub b {
+  font-variant-numeric: tabular-nums;
+  color: var(--ed-fg);
+}
+
+/* 唯一滚动区：搜索框与底部说明都固定，只有列表滚 */
+.move-photo-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.move-photo-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.move-photo-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 8px;
+  font-family: inherit;
+  text-align: left;
+  color: var(--ed-fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.move-photo-item:hover,
+.move-photo-item:focus-visible {
+  background: var(--ed-surface-hover);
+  border-color: var(--ed-line);
+  outline: none;
+}
+
+/* 未定位的仍然可点（转去补坐标），但视觉上先降一级 */
+.move-photo-item.is-unplaced {
+  opacity: 0.7;
+}
+
+.move-photo-thumb {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--ed-surface-hover);
+}
+
+.move-photo-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.move-photo-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.move-photo-label {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.move-photo-meta {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ed-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.move-photo-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  font-size: 9px;
+  line-height: 15px;
+  color: var(--ed-muted);
+  border: 1px solid var(--ed-line);
+  border-radius: 999px;
+}
+
+.move-photo-tag.is-warn {
+  color: var(--ed-danger);
+  border-color: var(--ed-danger);
+}
+
+.move-photo-foot {
+  margin: 0;
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--ed-muted);
+}
+
+/* 窄屏：贴底、整宽 —— 与右键菜单的抽屉形态是同一套心智 */
+@media (max-width: 560px) {
+  .move-photo-layer {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .move-photo-panel {
+    width: 100%;
+    max-height: 80dvh;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom));
+  }
+}
+
 /* ── 托盘多选（阶段 22.2） ───────────────────────────────────── */
 
 .tray-tools {
@@ -814,13 +1084,15 @@
 }
 
 .tray-bulk {
-  position: sticky;
-  bottom: 0;
+  /* 阶段 22.3：从 `position: sticky` 改成普通 flex 子项 —— 它现在在滚动区**外面**，
+     不需要 sticky；sticky 反而会在滚动容器变化时失效（那些"操作条滚走了"的现场）。 */
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   padding: 10px 0 2px;
-  background: linear-gradient(to top, var(--ed-bg) 70%, transparent);
+  border-top: 1px solid var(--ed-line);
+  background: var(--ed-surface);
 }
 
 .tray-bulk .btn {

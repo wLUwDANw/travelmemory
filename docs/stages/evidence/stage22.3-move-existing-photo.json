@@ -1,0 +1,31 @@
+{
+  "before": {
+    "manual": {
+      "lat": null,
+      "lng": null
+    },
+    "pinScreen": {
+      "x": 939,
+      "y": 32
+    }
+  },
+  "after": {
+    "manual": {
+      "lat": 30.208727677070446,
+      "lng": 120.1541161898266
+    },
+    "pinScreen": {
+      "x": 980,
+      "y": 508
+    }
+  },
+  "targetFrom": "map-blank-context-menu",
+  "stationCount": {
+    "before": 4,
+    "after": 4
+  },
+  "markerCountBefore": 4,
+  "markerCountAfter": 4,
+  "duplicatePhotoIds": [],
+  "note": "标记数与站点数都不变 = 没有新增第二个胶囊；duplicatePhotoIds 由 duplicatePhotoMarkers 单测覆盖"
+}
