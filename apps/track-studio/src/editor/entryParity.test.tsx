@@ -83,6 +83,8 @@ describe('两个入口的积木编辑器一致', () => {
     // 主编辑地图在两边都不该出现
     expect(dark.hasMainMap).toBe(false);
     expect(light.hasMainMap).toBe(false);
+    // 重构版 4.0：入口只有「＋照片」「＋虚拟点」，不再有「加地点」
+    expect(container.querySelector('[data-action="add-place"]')).toBeNull();
     // 重构版 3.0：照片托盘整体退役，两边都不许再有入口
     expect(container.querySelector('[data-action="photo-tray"]')).toBeNull();
     expect(container.querySelector('.photo-tray')).toBeNull();
@@ -95,7 +97,7 @@ describe('两个入口的积木编辑器一致', () => {
 
     // 底线：这几类操作必须在（少一个就意味着某个入口缺能力）
     expect(dark.actions).toEqual(
-      expect.arrayContaining(['undo', 'redo', 'clear', 'add-place', 'add-virtual', 'validate']),
+      expect.arrayContaining(['undo', 'redo', 'clear', 'add-photos', 'add-virtual', 'validate']),
     );
     expect(dark.exportActions).toEqual([
       'generate-image',

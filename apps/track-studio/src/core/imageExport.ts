@@ -34,7 +34,12 @@ import {
 
 import { stopCoordinate, type EditableJourney, type VirtualType } from './editorModel';
 import { virtualIcon } from '../blocks/icons';
-import { CAPSULE_METRICS, drawPhotoCapsuleInRect, drawVirtualCapsule } from '../blocks/capsule';
+import {
+  CAPSULE_METRICS,
+  drawPhotoCapsuleInRect,
+  drawVirtualCapsule,
+  photoCapsuleRectForImage,
+} from '../blocks/capsule';
 
 export const EXPORT_WIDTH = 1600;
 export const EXPORT_HEIGHT = 1000;
@@ -80,6 +85,11 @@ export interface ExportThumb {
   /** 尾巴尖 = 站点原坐标（避让之后仍然指回这里）。 */
   tailX: number;
   tailY: number;
+  /** 避让偏移（渲染时按图片比例重算矩形还要用它）。 */
+  dx: number;
+  dy: number;
+  /** 这一站有几张照片（>1 才画右上角圆点）。 */
+  multi: boolean;
   dataUrl: string;
 }
 
@@ -219,6 +229,9 @@ export function planJourneyImage(
       h: THUMB_H,
       tailX: at.x,
       tailY: at.y,
+      dx,
+      dy,
+      multi: stop.photos.length > 1,
       dataUrl: cover.thumbnailDataUrl,
     });
   });
@@ -277,18 +290,27 @@ export function renderJourneyImage(
   ctx.setLineDash([]);
 
   // 照片胶囊（重构版 3.0：不再裸贴缩略图）
-  const stopById = new Map(plan.stops.map((stop) => [stop.id, stop]));
   for (const thumb of plan.thumbs) {
     const image = hooks.images?.get(thumb.dataUrl) ?? null;
-    const stop = stopById.get(thumb.stopId);
+    // 按封面**原始比例**算本体，再套上确定性避让；最后夹进画布（不裁边）
+    const anchor = {
+      x: thumb.tailX + thumb.dx,
+      y: thumb.tailY - thumb.dy,
+    };
+    const sized = photoCapsuleRectForImage(image, CAPSULE_SCALE, anchor);
+    const left = Math.max(
+      PADDING / 2,
+      Math.min(plan.width - sized.width - PADDING / 2, sized.left),
+    );
+    const top = Math.max(HEADER, Math.min(plan.height - sized.height - 24, sized.top));
     drawPhotoCapsuleInRect(
       ctx,
-      { left: thumb.x, top: thumb.y, width: thumb.w, height: thumb.h },
+      { left, top, width: sized.width, height: sized.height },
       { x: thumb.tailX, y: thumb.tailY },
       image,
       {
         scale: CAPSULE_SCALE,
-        multi: Boolean(stop && (stop.index > 0) && false),
+        multi: thumb.multi,
         tailTo: { x: thumb.tailX, y: thumb.tailY },
       },
     );
@@ -316,25 +338,8 @@ export function renderJourneyImage(
     ctx.stroke();
   }
 
-  // 文字
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = '600 44px system-ui, sans-serif';
-  ctx.fillText(plan.title, PADDING / 2, 76);
-  ctx.fillStyle = 'rgba(226,232,240,0.62)';
-  ctx.font = '400 22px system-ui, sans-serif';
-  ctx.fillText(plan.subtitle, PADDING / 2, 112);
 
-  ctx.textAlign = 'center';
-  ctx.font = '500 20px system-ui, sans-serif';
-  for (const stop of plan.stops) {
-    ctx.fillStyle = '#e2e8f0';
-    // 标签基线也要夹进画布：贴着底边的站名否则会被切掉半行
-    const baseline = Math.min(plan.height - 8, stop.y + 38);
-    ctx.fillText(stop.label, stop.x, baseline);
-  }
-
+  // 画布内**不画任何文字**（4.0）：标题、副标题、站名全部交给面板 UI。
   ctx.restore();
 }
 

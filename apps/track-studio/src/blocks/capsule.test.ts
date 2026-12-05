@@ -6,6 +6,7 @@ import {
   CAPSULE_METRICS,
   capsuleHitBox,
   hitCapsule,
+  photoCapsuleRectForImage,
 } from './capsule';
 
 describe('CAPSULE_METRICS', () => {
@@ -46,5 +47,42 @@ describe('capsuleHitBox', () => {
     const photo = capsuleHitBox(0, 0, 'photo');
     const virtual = capsuleHitBox(0, 0, 'virtual');
     expect(virtual.right - virtual.left).toBeLessThan(photo.right - photo.left);
+  });
+});
+
+describe('photoCapsuleRectForImage（按原始比例，不裁边）', () => {
+  const fake = (w: number, h: number): CanvasImageSource =>
+    ({ naturalWidth: w, naturalHeight: h }) as unknown as CanvasImageSource;
+
+  it('横图：宽高比跟着图片走', () => {
+    const rect = photoCapsuleRectForImage(fake(1600, 900), 1, { x: 100, y: 200 });
+    expect(rect.width / rect.height).toBeCloseTo(1600 / 900, 3);
+  });
+
+  it('竖图：高度不变、宽度变窄（不会裁掉上下）', () => {
+    const rect = photoCapsuleRectForImage(fake(900, 1600), 1, { x: 100, y: 200 });
+    expect(rect.height).toBeGreaterThan(rect.width);
+    expect(rect.width).toBeGreaterThanOrEqual(32);
+  });
+
+  it('方图：宽高相等', () => {
+    const rect = photoCapsuleRectForImage(fake(1000, 1000), 1, { x: 0, y: 0 });
+    expect(rect.width).toBeCloseTo(rect.height, 5);
+  });
+
+  it('极端宽图：宽度夹在 96 以内，高度等比缩小（不裁边）', () => {
+    const rect = photoCapsuleRectForImage(fake(4000, 500), 1, { x: 0, y: 0 });
+    expect(rect.width).toBeLessThanOrEqual(96);
+    expect(rect.width / rect.height).toBeCloseTo(8, 2);
+  });
+
+  it('比例未知时回退 4:3，不抛错', () => {
+    const rect = photoCapsuleRectForImage(null, 1, { x: 0, y: 0 });
+    expect(rect.width / rect.height).toBeCloseTo(4 / 3, 3);
+  });
+
+  it('尾巴尖仍锚在 (x, y)：本体底边在 y - tail', () => {
+    const rect = photoCapsuleRectForImage(fake(1200, 900), 2, { x: 50, y: 300 });
+    expect(rect.top + rect.height).toBeCloseTo(300 - 8 * 2, 5);
   });
 });

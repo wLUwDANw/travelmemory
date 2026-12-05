@@ -4,7 +4,7 @@
 
 完整设计见 **[旅忆地图 TravelMemory.md](./旅忆地图 TravelMemory.md)**，本文档只讲如何跑起来。
 项目约定见 [PROJECT.md](./PROJECT.md)，历史文档见 [docs/archive/](./docs/archive/)。
-**阶段复盘与原理讲解见 [docs/stages/](./docs/stages/)**（每完成一个阶段新增一份，当前交付到阶段 22（重构版 3.0：托盘退役、吞块修复与胶囊统一）；索引带四态：已验证 / 未验证 / 未开始 / 已关闭）。
+**阶段复盘与原理讲解见 [docs/stages/](./docs/stages/)**（每完成一个阶段新增一份，当前交付到阶段 22（重构版 4.0：顺序真相、胶囊比例与入口收敛）；索引带四态：已验证 / 未验证 / 未开始 / 已关闭）。
 
 ---
 
@@ -58,7 +58,7 @@ start-dev.bat check    :: 只体检：虚拟环境 / node_modules / 5432 / 四�
 | 检索指标 | `make eval` | 输出 Recall@5 / MRR |
 | 生成指标 | `python -m app.agent.eval.runner --full` | 引用率 1.00、拒答正确 1.00 |
 | 归因对比 | `make eval-compare` | 按 prompt_version / embedding_model 输出对比表 |
-| 单元测试 | `make test` + `npm run test` | 后端 601 passed / 50 skipped（沿用阶段 22.2 实测，重构版未改后端）/ 前端 1353 全绿（任一小工作区红，整体即红） |
+| 单元测试 | `make test` + `npm run test` | 后端 601 passed / 50 skipped（沿用阶段 22.2 实测，重构版未改后端）/ 前端 1367 全绿（任一小工作区红，整体即红） |
 
 **阶段 1 已在阶段 0 之上跑通**（照片 → caption → 日文档），验证命令：
 
@@ -330,7 +330,7 @@ docs/
 ```bash
 npm install            # 同时装好 frontend / apps/* / packages/*
 npm run typecheck      # 全部工作区的类型检查（串行，任一失败即整体失败）
-npm run test           # 全部工作区的测试（当前 1353 条，同上）
+npm run test           # 全部工作区的测试（当前 1367 条，同上）
 npm run check:boundaries   # 跨工作区依赖边界 + 守卫自测（阶段 16 起进 CI）
 python tools/check_stage_index.py       # 阶段索引一致性
 python tools/gen_semantic_tags.py --check  # 语义标签生成物是否最新

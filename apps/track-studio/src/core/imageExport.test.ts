@@ -145,7 +145,7 @@ describe('planJourneyImage', () => {
 });
 
 describe('renderJourneyImage —— 图层顺序', () => {
-  it('底色 → 省界 → 连线 → 缩略图 → 站点 → 文字', () => {
+  it('底色 → 省界 → 连线 → 胶囊 → 站点（**画布内没有文字**）', () => {
     const plan = planJourneyImage(draft())!;
     const ctx = new MockCtx();
     const images = new Map<string, CanvasImageSource>(
@@ -165,7 +165,8 @@ describe('renderJourneyImage —— 图层顺序', () => {
     expect(at('drawImage')).toBeGreaterThan(at('stroke'));
     expect(at('drawImage')).toBeGreaterThan(at('moveTo'));
     expect(at('arc')).toBeGreaterThan(at('drawImage'));
-    expect(ctx.calls.some((call) => call.startsWith('text:'))).toBe(true);
+    // 4.0：画布内没有文字（标题/副标题/站名都在面板 UI 上）
+    expect(ctx.calls.some((call) => call.startsWith('text:'))).toBe(false);
   });
 
   it('缩略图与连线都真的画了（不是只画轨迹）', () => {
@@ -185,10 +186,10 @@ describe('renderJourneyImage —— 图层顺序', () => {
     expect(ctx.calls.filter((call) => call === 'arcTo').length).toBeGreaterThanOrEqual(
       plan.thumbs.length * 4,
     );
-    expect(ctx.calls).toContain('text:我的旅程');
-    for (const stop of plan.stops) {
-      expect(ctx.calls).toContain(`text:${stop.label}`);
-    }
+    // 4.0：画布内禁止任何文字（标题/副标题/站名全部交给面板 UI）
+    expect(ctx.calls.filter((call) => call.startsWith('text:'))).toHaveLength(0);
+    expect(ctx.calls).toContain('fillRect');
+    expect(ctx.calls).toContain('arcTo');
   });
 
   it('没有解码好的图片时画占位胶囊，不 drawImage、也不画白框', () => {

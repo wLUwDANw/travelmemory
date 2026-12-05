@@ -67,6 +67,56 @@ export function capsuleHitBox(
   };
 }
 
+/** 图片的自然尺寸（兼容 HTMLImageElement / canvas / 未知）。 */
+function naturalSize(image: CanvasImageSource | null): { width: number; height: number } {
+  if (!image) return { width: 4, height: 3 };
+  const anyImage = image as { naturalWidth?: number; naturalHeight?: number; width?: number; height?: number };
+  const width = anyImage.naturalWidth ?? anyImage.width ?? 0;
+  const height = anyImage.naturalHeight ?? anyImage.height ?? 0;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return { width: 4, height: 3 };
+  }
+  return { width, height };
+}
+
+/**
+ * 按照片**原始宽高比**算胶囊本体矩形（阶段 22 重构版 4.0 §4.1）。
+ *
+ * 旧版把 body 写死成 52×40 再 `cover` 裁切：竖图被切掉上下、横图被切掉左右，
+ * 用户看到的是"预览框里的照片和原图不一样"。
+ *
+ * 规则：
+ * - 目标高度 `40 * scale`，宽度按比例推；
+ * - 宽度夹在 `[32, 96] * scale`，超限时**等比缩高度**（不裁边）；
+ * - 比例未知回退 4:3，不抛错。
+ */
+export function photoCapsuleRectForImage(
+  image: CanvasImageSource | null,
+  scale: number,
+  anchor: { x: number; y: number },
+): CapsuleRect {
+  const metric = CAPSULE_METRICS.photo;
+  const { width: iw, height: ih } = naturalSize(image);
+  const ratio = iw / ih;
+  let height = metric.h * scale;
+  let width = height * ratio;
+  const minW = 32 * scale;
+  const maxW = 96 * scale;
+  if (width < minW) {
+    width = minW;
+    height = width / ratio;
+  } else if (width > maxW) {
+    width = maxW;
+    height = width / ratio;
+  }
+  return {
+    left: anchor.x - width / 2,
+    top: anchor.y - metric.tail * scale - height,
+    width,
+    height,
+  };
+}
+
 /** 命中测试：点在胶囊（含尾巴）里？ */
 export function hitCapsule(
   point: { x: number; y: number },
@@ -144,7 +194,12 @@ function paintShell(
   rect: CapsuleRect,
   tailTo: { x: number; y: number },
   radius: number,
-  shell: { fill: string; stroke: string; lineWidth: number },
+  shell: {
+    fill: string;
+    stroke: string;
+    lineWidth: number;
+    glow?: { blur: number; color: string };
+  },
 ): void {
   ctx.save();
   const bottom = rect.top + rect.height;
@@ -155,6 +210,10 @@ function paintShell(
   ctx.fillStyle = shell.fill;
   ctx.strokeStyle = shell.stroke;
   ctx.lineWidth = shell.lineWidth;
+  if (shell.glow) {
+    ctx.shadowBlur = shell.glow.blur;
+    ctx.shadowColor = shell.glow.color;
+  }
   ctx.beginPath();
   ctx.moveTo(tailTo.x - tailHalf, baseY);
   ctx.lineTo(tailTo.x, tailTo.y);
@@ -170,6 +229,8 @@ function paintShell(
 
 export interface CapsulePaintOptions {
   scale?: number;
+  lineWidth?: number;
+  glow?: { blur: number; color: string } | null;
   /** 尾巴尖落点（默认 = anchor；导出避让时传站点原坐标）。 */
   tailTo?: { x: number; y: number };
   /** 右上角小圆点（多张照片）。 */
@@ -194,17 +255,12 @@ export function drawPhotoCapsule(
   options: CapsulePaintOptions = {},
 ): void {
   const scale = options.scale ?? 1;
-  const metric = CAPSULE_METRICS.photo;
-  const w = metric.w * scale;
-  const h = metric.h * scale;
-  const tail = metric.tail * scale;
-  drawPhotoCapsuleInRect(
-    ctx,
-    { left: anchor.x - w / 2, top: anchor.y - tail - h, width: w, height: h },
-    options.tailTo ?? anchor,
-    image,
-    { ...options, scale, radius: metric.radius * scale },
-  );
+  const rect = photoCapsuleRectForImage(image, scale, anchor);
+  drawPhotoCapsuleInRect(ctx, rect, options.tailTo ?? anchor, image, {
+    ...options,
+    scale,
+    radius: CAPSULE_METRICS.photo.radius * scale,
+  });
 }
 
 /** 底层：给定本体矩形与尾巴尖，画照片胶囊（导出/演示共用）。 */
@@ -223,18 +279,21 @@ export function drawPhotoCapsuleInRect(
 
   paintShell(ctx, rect, tailTo, options.radius ?? CAPSULE_METRICS.photo.radius * scale, {
     fill: options.shellFill ?? 'rgba(8,18,31,0.92)',
-    stroke: options.shellStroke ?? 'rgba(255,255,255,0.32)',
-    lineWidth: Math.max(1, 1.5 * scale),
+    // 4.0 恢复自由沙盒时期的"细描边 + 微发光"：深色底上一根白描边看起来像卡片，
+    // 不是"贴在地图上的照片"
+    stroke: options.shellStroke ?? '#38bdf8',
+    lineWidth: options.lineWidth ?? Math.max(1, 1.2 * scale),
+    glow: options.glow ?? { blur: 5, color: 'rgba(56,189,248,0.45)' },
   });
 
   ctx.save();
   roundRectPath(ctx, left, top, w, h, options.radius ?? CAPSULE_METRICS.photo.radius * scale);
   ctx.clip();
   if (image) {
-    // object-fit: cover —— 与 DOM 里的 <img> 一致
-    const iw = (image as HTMLImageElement).width || w;
-    const ih = (image as HTMLImageElement).height || h;
-    const ratio = Math.max(w / iw, h / ih);
+    // contain：完整显示，空白处留深色底。**绝不裁边**（4.0 修的就是这个）
+    const iw = naturalSize(image).width;
+    const ih = naturalSize(image).height;
+    const ratio = Math.min(w / iw, h / ih);
     const dw = iw * ratio;
     const dh = ih * ratio;
     ctx.drawImage(image, left + (w - dw) / 2, top + (h - dh) / 2, dw, dh);

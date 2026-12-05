@@ -1,0 +1,25 @@
+{
+  "order": [
+    "v1",
+    "s1",
+    "s2",
+    "v2"
+  ],
+  "afterMove": [
+    "s1",
+    "v1",
+    "s2",
+    "v2"
+  ],
+  "buttons": {
+    "add": 0,
+    "photos": 3,
+    "virtual": 1
+  },
+  "confirm": {
+    "open": true,
+    "text": "离开后当前草稿会丢失"
+  },
+  "stillThereAfterCancel": 4,
+  "capturedAt": "2026-12-05T05:56:24.696Z"
+}

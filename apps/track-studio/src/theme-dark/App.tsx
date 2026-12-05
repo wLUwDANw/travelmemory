@@ -59,7 +59,7 @@ import { loadProvinces, renderChinaOutline } from '../map/chinaOutline';
 import {
   createEmptyDraft,
   draftFromSystemPhotos,
-  draftToTrailPhotos,
+  draftToTrailPhotosInOrder,
   unplacedPhotoIds,
   type EditableJourney,
 } from '../core/editorModel';
@@ -75,6 +75,8 @@ import {
   type HistoryState,
 } from '../core/editorHistory';
 import { BlockEditor } from '../blocks/BlockEditor';
+import { ConfirmDialog } from '../blocks/ConfirmDialog';
+import { isDraftDirty, serializeDraft } from '../blocks/dirtyGuard';
 import { StillPreview } from '../blocks/StillPreview';
 import { addPhotosToBlock, appendPhotoBlocks } from '../blocks/model';
 import { gridMapFactory } from '../map/editorMap';
@@ -677,8 +679,8 @@ function DarkApp(): JSX.Element {
   const [sourceName, setSourceName] = useState<string | null>(null);
   /** 效果图预览（阶段 22 重构版）：先看再存，与"直接生成"共用一份指令表。 */
   const [stillOpen, setStillOpen] = useState(false);
-  /** 点了"给这一块加照片"之后，文件选择器回来要把照片挂到哪一块。 */
-  const photoTargetRef = useRef<string | null>(null);
+  /** 刚加完照片、待补坐标的块（交给编辑器自动开一次小窗）。 */
+  const [autoLocateStopId, setAutoLocateStopId] = useState<string | null>(null);
   /** 一行临时提示，几秒后自动消失。 */
   const [toastText, setToastText] = useState<string | null>(null);
   /** 从系统相册导入的照片（内存态，关页即丢）。 */
@@ -794,7 +796,7 @@ function DarkApp(): JSX.Element {
     if (draftActive) {
       // 阶段 18：编辑过就按草稿走。草稿已经算好了「手动坐标优先」与「交通方式只挂离站那张」，
       // 都算进 `Photo[]` 里了，这里不再碰 photos/transports。
-      const trail = draftToTrailPhotos(draftHistory.present);
+      const trail = draftToTrailPhotosInOrder(draftHistory.present);
       const located = trail.filter((photo) => photo.lat !== null && photo.lng !== null).length;
       if (located < 2) return null;
       return buildJourney({
@@ -843,17 +845,16 @@ function DarkApp(): JSX.Element {
       // 于是"导入成功但地图上什么都没有"（用户报的"独立端口添加图片之后找不到"）。
       const target = photoTargetRef.current;
       photoTargetRef.current = null;
-      setDraftHistory((state) =>
-        commit(
-          state,
-          target
-            ? addPhotosToBlock(state.present, target, picked)
-            : appendPhotoBlocks(state.present, picked).draft,
-        ),
-      );
+      // 新加的照片块若没有坐标，编辑器会自己开一次补坐标小窗（只弹一次）
+      if (!target) {
+        const created = appendPhotoBlocks(draftHistory.present, picked);
+        setAutoLocateStopId(created.stopIds[0] ?? null);
+        setDraftHistory((state) => commit(state, appendPhotoBlocks(state.present, picked).draft));
+      } else {
+        setDraftHistory((state) => commit(state, addPhotosToBlock(state.present, target, picked)));
+      }
       setDraftActive(true);
       setToastText(`已把 ${picked.length} 张照片加到积木里`);
-      // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
       setMode('edit');
     } catch {
       setError('读取照片失败。请重试，或换一个浏览器。');
@@ -951,8 +952,27 @@ function DarkApp(): JSX.Element {
     onCommit: (next) => setDraftHistory((state) => commit(state, next)),
   });
 
+  /** 上次保存/生成时的草稿快照：判断"会不会丢东西"用（§7）。 */
+  const [savedSnapshot, setSavedSnapshot] = useState(() => serializeDraft(createEmptyDraft()));
+  /** 待确认的破坏性动作（null = 没有弹窗）。 */
+  const [pendingDestructive, setPendingDestructive] = useState<{ run: () => void } | null>(null);
+
+  /** 统一的二次确认入口：dirty 才拦，不 dirty 直接执行。 */
+  const confirmDestructive = useCallback(
+    (run: () => void): void => {
+      if (!isDraftDirty(draftHistory.present, savedSnapshot)) {
+        run();
+        return;
+      }
+      setPendingDestructive({ run });
+    },
+    [draftHistory.present, savedSnapshot],
+  );
+  /** 点了"给这一块加照片"之后，文件选择器回来要把照片挂到哪一块。 */
+  const photoTargetRef = useRef<string | null>(null);
   /** 清空之后要把界面状态一起复位（选中、补坐标、输入草稿、来源名）。 */
   const handleClear = useCallback((): void => {
+    confirmDestructive(() => {
     draftActions.clear();
     setToastText(null);
     setSourceName(null);
@@ -960,8 +980,9 @@ function DarkApp(): JSX.Element {
     setDemoTrip(null);
     setPhotos([]);
     setTransports({});
-    // 阶段 22.3：**清空不动视野**。地图停在原处，用户仍看得见刚才那片地方。
-  }, [draftActions]);
+    setSavedSnapshot(serializeDraft(createEmptyDraft()));
+    });
+  }, [draftActions, confirmDestructive]);
 
   const handleUndo = useCallback(() => setDraftHistory(undo), []);
   const handleRedo = useCallback(() => setDraftHistory(redo), []);
@@ -1013,6 +1034,10 @@ function DarkApp(): JSX.Element {
     return null;
   }, [draftActive, draftHistory.present, demoTrip]);
 
+  const markSaved = useCallback((): void => {
+    setSavedSnapshot(serializeDraft(draftHistory.present));
+  }, [draftHistory.present]);
+
   const handleExportImage = useCallback(async (): Promise<void> => {
     if (!exportDraft) return;
     const collection = await loadProvinces();
@@ -1026,8 +1051,12 @@ function DarkApp(): JSX.Element {
             })
         : undefined,
     });
-    if (result) downloadBlob(result.blob, result.filename);
-  }, [exportDraft]);
+    if (result) {
+      downloadBlob(result.blob, result.filename);
+      // 生成成功 = 这次草稿有产物了，再离开不该再问"会不会丢"
+      markSaved();
+    }
+  }, [exportDraft, markSaved]);
 
   /**
    * 演示里的胶囊类型：虚拟点要画成半尺寸图标，照片地点要多张圆点。
@@ -1243,9 +1272,8 @@ function DarkApp(): JSX.Element {
         closeTop();
         return;
       }
-      // 栈空 = 已经在工作台根层。独立版没有上层，这里只收起临时状态 ——
-      // **不能**偷偷加载演示数据：用户明确要求"我选择之后才有演示轨迹"。
-        setToastText(null);
+      // 栈空 = 已经在工作台根层。离开这一轮会丢草稿 → 先确认
+      confirmDestructive(() => setToastText(null));
     };
 
     const goPlay = (): void => setMode('play');
@@ -1266,11 +1294,14 @@ function DarkApp(): JSX.Element {
     ];
 
     const handlePickSource = (id: string): void => {
-      if (id.startsWith('demo:')) {
-        handleSelectDemo(id.slice('demo:'.length));
-        return;
-      }
-      if (id === 'new:local') handlePickFiles();
+      // 切来源会覆盖当前草稿 —— dirty 时必须先问一句
+      confirmDestructive(() => {
+        if (id.startsWith('demo:')) {
+          handleSelectDemo(id.slice('demo:'.length));
+          return;
+        }
+        if (id === 'new:local') handlePickFiles();
+      });
     };
 
     return (
@@ -1283,6 +1314,8 @@ function DarkApp(): JSX.Element {
           onPreviewPlay={goPlay}
           onGeneratePlay={goPlay}
           onAddPhotos={(stopId) => handlePickFiles(stopId)}
+          autoLocateStopId={autoLocateStopId}
+          onAutoLocateHandled={() => setAutoLocateStopId(null)}
           onCommit={applyDraft}
           onUndo={handleUndo}
           onRedo={handleRedo}
@@ -1342,6 +1375,15 @@ function DarkApp(): JSX.Element {
           multiple
           onChange={handleFileInput}
           style={{ display: 'none' }}
+        />
+        <ConfirmDialog
+          open={pendingDestructive !== null}
+          onCancel={() => setPendingDestructive(null)}
+          onConfirm={() => {
+            const action = pendingDestructive;
+            setPendingDestructive(null);
+            action?.run();
+          }}
         />
         <StillPreview
           open={stillOpen}

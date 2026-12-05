@@ -31,8 +31,7 @@ import {
 
 import {
   addStopAt,
-  moveStopToIndex,
-  normalize,
+  normalizeInPlaceOrder,
   removeStop,
   renameStop,
   setPhotoLocation,
@@ -100,7 +99,7 @@ function modeFor(stop: EditableStop): TransportMode | null {
 /**
  * 草稿 → 屏幕积木。
  *
- * 顺序完全跟 `normalize()` 之后的站点顺序：地点块 i 后面紧跟它的出站轨迹块
+ * 顺序完全跟 `normalizeInPlaceOrder()` 之后的站点顺序：地点块 i 后面紧跟它的出站轨迹块
  * （最后一块地点没有出站轨迹）。
  */
 export function projectBlocks(draft: EditableJourney): Block[] {
@@ -155,7 +154,7 @@ export function compileBlocks(blocks: readonly Block[], source: EditableJourney)
   if (stops.length === 0) {
     return { ...source, stops: [], viewScopeOverride: undefined, clusterCoverPhotoIds: undefined };
   }
-  return normalize({
+  return normalizeInPlaceOrder({
     ...source,
     stops,
     viewScopeOverride: undefined,
@@ -191,7 +190,7 @@ export function insertPlaceBlock(
       typeof lat === 'number' && typeof lng === 'number'
         ? next
         : { ...next, stops: next.stops.map((stop) => (stop.id === created.id ? { ...stop, manualLat: undefined, manualLng: undefined } : stop)) };
-    return { draft: normalize(placed), stopId: created.id };
+    return { draft: normalizeInPlaceOrder(placed), stopId: created.id };
   }
 
   const anchor = draft.stops[index];
@@ -216,7 +215,7 @@ export function insertPlaceBlock(
   });
   stops.splice(index + 1, 0, created);
   void nextStop;
-  return { draft: normalize({ ...draft, stops }), stopId: id };
+  return { draft: normalizeInPlaceOrder({ ...draft, stops }), stopId: id };
 }
 
 /** 追加一个虚拟点块（`lat/lng` 由小窗选点给出）。 */
@@ -251,16 +250,29 @@ export function insertVirtualBlock(
   } else {
     stops.push(created);
   }
-  return { draft: normalize({ ...draft, stops }), stopId: id };
+  return { draft: normalizeInPlaceOrder({ ...draft, stops }), stopId: id };
 }
 
-/** 把一块移到第 `targetIndex` 个地点位置（长按抬起 / ↑↓ 按钮共用）。 */
+/**
+ * 把一块移到第 `targetIndex` 个位置（↑ / ↓ 的唯一落点）。
+ *
+ * 4.0 起**不碰 `date`**：数组顺序就是顺序真相，日期只做展示。
+ * 旧的 `moveStopToIndex` 会按"位置决定日期"重写 date 再 `normalize()` 排序，
+ * 结果是"我把虚拟点往上挪了两格，它又被日期排回去了"。
+ */
 export function moveBlockToIndex(
   draft: EditableJourney,
   stopId: string,
   targetIndex: number,
 ): EditableJourney {
-  return moveStopToIndex(draft, stopId, targetIndex);
+  const from = draft.stops.findIndex((stop) => stop.id === stopId);
+  if (from < 0) return draft;
+  const to = Math.max(0, Math.min(draft.stops.length - 1, Math.trunc(targetIndex)));
+  if (to === from) return draft;
+  const stops = [...draft.stops];
+  const [moved] = stops.splice(from, 1);
+  stops.splice(to, 0, moved);
+  return normalizeInPlaceOrder({ ...draft, stops });
 }
 
 /** 删除一块：地点 → 删站；轨迹 → 留空位（`transportToNext = null`）。 */
@@ -315,7 +327,7 @@ export function setVirtualMeta(
     }
     return changed ? next : stop;
   });
-  return changed ? normalize({ ...draft, stops }) : draft;
+  return changed ? normalizeInPlaceOrder({ ...draft, stops }) : draft;
 }
 
 /** 给某一块补坐标（小窗选点后调用）。 */
@@ -325,7 +337,7 @@ export function setBlockLocation(
   lat: number,
   lng: number,
 ): EditableJourney {
-  return normalize({
+  return normalizeInPlaceOrder({
     ...draft,
     stops: draft.stops.map((stop) =>
       stop.id === stopId ? { ...stop, manualLat: lat, manualLng: lng } : stop,
@@ -385,7 +397,7 @@ export function addPhotosToBlock(
     ...stops[index],
     photos: [...kept, ...incoming.filter((photo) => !kept.some((item) => item.id === photo.id))],
   };
-  return normalize({ ...draft, stops });
+  return normalizeInPlaceOrder({ ...draft, stops });
 }
 
 /**
@@ -430,7 +442,7 @@ export function appendPhotoBlocks(
     transportToNext: last ? (last.transportToNext ?? DEFAULT_TRANSPORT) : DEFAULT_TRANSPORT,
     blockKind: 'place',
   };
-  return { draft: normalize({ ...draft, stops: [...draft.stops, created] }), stopIds: [id] };
+  return { draft: normalizeInPlaceOrder({ ...draft, stops: [...draft.stops, created] }), stopIds: [id] };
 }
 
 /** 给某一块设封面（组里显示哪张）。 */
@@ -442,7 +454,7 @@ export function setBlockCover(
   const stop = draft.stops.find((item) => item.id === stopId);
   if (!stop || !stop.photos.some((photo) => photo.id === photoId)) return draft;
   if (stop.coverPhotoId === photoId) return draft;
-  return normalize({
+  return normalizeInPlaceOrder({
     ...draft,
     stops: draft.stops.map((item) => (item.id === stopId ? { ...item, coverPhotoId: photoId } : item)),
   });
@@ -458,7 +470,7 @@ export function removePhotoFromBlock(
   if (!stop) return draft;
   const photos = stop.photos.filter((photo) => photo.id !== photoId);
   if (photos.length === stop.photos.length) return draft;
-  return normalize({
+  return normalizeInPlaceOrder({
     ...draft,
     stops: draft.stops.map((item) => (item.id === stopId ? { ...item, photos } : item)),
   });

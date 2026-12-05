@@ -56,7 +56,7 @@ import {
   createEmptyDraft,
   draftFromSystemPhotos,
   draftToBundle,
-  draftToTrailPhotos,
+  draftToTrailPhotosInOrder,
   unplacedPhotoIds,
   type EditableJourney,
 } from '../core/editorModel';
@@ -73,6 +73,8 @@ import {
 import { BlockEditor } from '../blocks/BlockEditor';
 import { StillPreview } from '../blocks/StillPreview';
 import { addPhotosToBlock, appendPhotoBlocks } from '../blocks/model';
+import { ConfirmDialog } from '../blocks/ConfirmDialog';
+import { isDraftDirty, serializeDraft } from '../blocks/dirtyGuard';
 import type { SceneCapsuleMeta } from '../blocks/capsule';
 import { exportJourneyPng, type RenderHooks } from '../core/imageExport';
 import {
@@ -156,6 +158,10 @@ function ThemeLightApp(): JSX.Element {
   const [toastText, setToastText] = useState<string | null>(null);
   /** 效果图预览（阶段 22 重构版）。 */
   const [stillOpen, setStillOpen] = useState(false);
+  const [autoLocateStopId, setAutoLocateStopId] = useState<string | null>(null);
+  /** 上次保存/生成时的快照：判断"会不会丢东西"（§7）。 */
+  const [savedSnapshot, setSavedSnapshot] = useState(() => serializeDraft(createEmptyDraft(JOURNEY_TITLE)));
+  const [pendingDestructive, setPendingDestructive] = useState<{ run: () => void } | null>(null);
   /** 托盘里点了"补全坐标"的那张：交给块编辑器打开它所在块的小窗。 */
   /** 刚导入/刚收到的照片：托盘置顶 + "刚刚导入"角标。 */
   /** 当前来源显示名。 */
@@ -233,13 +239,27 @@ function ThemeLightApp(): JSX.Element {
   );
 
   /** 清空：复位界面状态，但**不动**照片库与宿主连接。 */
+  /** 统一的二次确认入口：dirty 才拦（§7）。 */
+  const confirmDestructive = useCallback(
+    (run: () => void): void => {
+      if (!isDraftDirty(history.present, savedSnapshot)) {
+        run();
+        return;
+      }
+      setPendingDestructive({ run });
+    },
+    [history.present, savedSnapshot],
+  );
+
   const handleClear = useCallback((): void => {
-    draftActions.clear();
-                setToastText(null);
-    setSourceName(null);
-    setNav(createNav());
-    // 阶段 22.3：**清空不动视野**（与深色版同一条）
-  }, [draftActions]);
+    confirmDestructive(() => {
+      draftActions.clear();
+      setToastText(null);
+      setSourceName(null);
+      setNav(createNav());
+      setSavedSnapshot(serializeDraft(createEmptyDraft(JOURNEY_TITLE)));
+    });
+  }, [draftActions, confirmDestructive]);
 
   /** 切视图尺度：进撤销栈（理由同深色版）。 */
   const handleScopeChoice = useCallback((next: ScopeChoice) => {
@@ -343,14 +363,13 @@ function ThemeLightApp(): JSX.Element {
 
   const addPhotos = useCallback((picked: readonly SystemPhoto[], targetStopId?: string | null) => {
     if (picked.length === 0) return;
-    setHistory((state) =>
-      commit(
-        state,
-        targetStopId
-          ? addPhotosToBlock(state.present, targetStopId, picked)
-          : appendPhotoBlocks(state.present, picked).draft,
-      ),
-    );
+    if (targetStopId) {
+      setHistory((state) => commit(state, addPhotosToBlock(state.present, targetStopId, picked)));
+    } else {
+      // 新块没坐标时自动开一次补坐标小窗（编辑器负责判断有没有 EXIF）
+      setAutoLocateStopId(appendPhotoBlocks(history.present, picked).stopIds[0] ?? null);
+      setHistory((state) => commit(state, appendPhotoBlocks(state.present, picked).draft));
+    }
     setInitReceived(true);
         setToastText(`已把 ${picked.length} 张照片加到积木里`);
     // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
@@ -397,7 +416,7 @@ function ThemeLightApp(): JSX.Element {
 
   /* ── 轨迹构建 ─────────────────────────────────────────────── */
 
-  const trailPhotos = useMemo(() => draftToTrailPhotos(draft), [draft]);
+  const trailPhotos = useMemo(() => draftToTrailPhotosInOrder(draft), [draft]);
   const locatedCount = useMemo(
     () => trailPhotos.filter((photo) => photo.lat !== null && photo.lng !== null).length,
     [trailPhotos],
@@ -503,11 +522,14 @@ function ThemeLightApp(): JSX.Element {
    * 不需要我们逐项清理。独立打开时才走本地清空。
    */
   const handleClose = useCallback(() => {
-    if (requestClose()) return;
-    setHistory(createHistory(createEmptyDraft(JOURNEY_TITLE)));
-    setVideoBlob(null);
-    setMode('edit');
-  }, []);
+    // 关掉这一层会丢草稿：先确认（能保留草稿的返回不拦）
+    confirmDestructive(() => {
+      if (requestClose()) return;
+      setHistory(createHistory(createEmptyDraft(JOURNEY_TITLE)));
+      setVideoBlob(null);
+      setMode('edit');
+    });
+  }, [confirmDestructive]);
 
   /* ── 渲染 ─────────────────────────────────────────────────── */
 
@@ -685,6 +707,8 @@ function ThemeLightApp(): JSX.Element {
       onPreviewPlay={handleGenerate}
       onGeneratePlay={handleGenerate}
       onAddPhotos={(stopId) => void handleAddPhotos(stopId)}
+      autoLocateStopId={autoLocateStopId}
+      onAutoLocateHandled={() => setAutoLocateStopId(null)}
       onBlockLocated={(stopId, lat, lng) => {
         const stop = history.present.stops.find((item) => item.id === stopId);
         // 块的位置变了 = 这块里每张照片的位置也变了；只有主库照片会真的发出去
@@ -740,6 +764,15 @@ function ThemeLightApp(): JSX.Element {
           )}
         </>
       }
+    />
+    <ConfirmDialog
+      open={pendingDestructive !== null}
+      onCancel={() => setPendingDestructive(null)}
+      onConfirm={() => {
+        const action = pendingDestructive;
+        setPendingDestructive(null);
+        action?.run();
+      }}
     />
     <StillPreview
       open={stillOpen}

@@ -47,7 +47,6 @@ import type { MapFactory } from '../map/types';
 
 import {
   blockCoordinate,
-  insertPlaceBlock,
   insertVirtualBlock,
   moveBlockToIndex,
   projectBlocks,
@@ -102,6 +101,13 @@ export interface BlockEditorProps {
   notice?: string;
   toast?: string | null;
 
+  /**
+   * 刚加完照片、需要自动补坐标的块（由 App 传入一次）。
+   *
+   * 只在"这块确实没有坐标"时开小窗：有 EXIF 的批量导入不该弹任何东西。
+   */
+  autoLocateStopId?: string | null;
+  onAutoLocateHandled?: () => void;
   /** 某块坐标变了（嵌入口据此回写主应用照片库）。 */
   onBlockLocated?: (stopId: string, lat: number, lng: number, photos: readonly string[]) => void;
 
@@ -134,6 +140,8 @@ export function BlockEditor({
   notice,
   toast,
   onBlockLocated,
+  autoLocateStopId,
+  onAutoLocateHandled,
 }: BlockEditorProps): JSX.Element {
   const blocks = projectBlocks(draft);
   /** 地点块的下标（= 站点下标）。缝的位置也按这个数。 */
@@ -151,6 +159,21 @@ export function BlockEditor({
   const [focusIssue, setFocusIssue] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const hover = useHoverInspect();
+
+  /* 加完照片若新块没有坐标：自动开一次小窗（只弹一次，按钮仍然保留） */
+  useEffect(() => {
+    if (!autoLocateStopId) return;
+    const stop = draft.stops.find((item) => item.id === autoLocateStopId);
+    if (stop && blockCoordinate(stop) === null) {
+      setPicker({
+        kind: 'point',
+        stopId: stop.id,
+        title: `给「${stop.name}」补坐标`,
+      });
+    }
+    onAutoLocateHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoLocateStopId]);
 
   /* 提示 3.5 秒后自动消失（与画布版的 toast 同一节奏） */
   useEffect(() => {
@@ -192,14 +215,6 @@ export function BlockEditor({
   };
 
   /* ── 块操作 ───────────────────────────────────────────────── */
-
-  const handleAddPlace = (afterStopId: string | null): void => {
-    const result = insertPlaceBlock(draft, afterStopId);
-    if (!result.stopId) return;
-    commit(result.draft);
-    // 新块还没有坐标：直接拉起小窗，省一次点击
-    setPicker({ kind: 'point', stopId: result.stopId, title: '给这个地点选个位置' });
-  };
 
   const handleAddVirtual = (): void => {
     setNewVirtual({ note: '', type: 'fuel' });
@@ -650,15 +665,15 @@ export function BlockEditor({
             <div className="block-empty" data-testid="block-empty">
               <p className="block-empty-title">还没有地点</p>
               <p className="block-empty-body">
-                「加照片」会把选中的照片做成一个地点积木；「加新地点」先给一个空积木，
-                再往里放图。两者都在末尾追加，不会动已有的积木。
+                「＋照片」选择照片后生成一个地点积木，没有坐标会接着让你补坐标；
+                「＋虚拟点」选图标、填补充、小窗选点，不放照片。
               </p>
               <div className="block-actions">
                 <button type="button" className="btn btn-primary" data-action="add-photos" onClick={() => onAddPhotos(null)}>
-                  加照片
+                  ＋照片
                 </button>
-                <button type="button" className="btn btn-ghost" data-action="add-place" onClick={() => handleAddPlace(null)}>
-                  加新地点
+                <button type="button" className="btn btn-ghost" data-action="add-virtual" onClick={handleAddVirtual}>
+                  ＋虚拟点
                 </button>
               </div>
             </div>
@@ -788,11 +803,11 @@ export function BlockEditor({
         </div>
 
         <div className="dock-group">
-          <button type="button" className="btn btn-ghost" data-action="add-place" onClick={() => handleAddPlace(null)}>
-            ＋ 新地点
+          <button type="button" className="btn btn-ghost" data-action="add-photos" onClick={() => onAddPhotos(null)}>
+            ＋照片
           </button>
           <button type="button" className="btn btn-ghost" data-action="add-virtual" onClick={handleAddVirtual}>
-            ＋ 虚拟点
+            ＋虚拟点
           </button>
           <button type="button" className="btn btn-ghost" data-action="validate" onClick={() => setIssues(validateDraft(draft))}>
             校验

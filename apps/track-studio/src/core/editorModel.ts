@@ -269,6 +269,36 @@ export function normalize(draft: EditableJourney): EditableJourney {
   return { ...draft, stops };
 }
 
+/**
+ * **保序**规范化（阶段 22 重构版 4.0）。
+ *
+ * `normalize()` 会按 `(date, order)` 排序 —— 那是"照片按拍摄时间成线"时代的规则。
+ * 积木模式下用户能自由上下移动，**数组顺序才是唯一真相**：一次补坐标、一次加照片
+ * 都不该把虚拟点甩到所有照片之后。
+ *
+ * 所以这里只做两件与顺序无关的事：
+ * 1. `order` 重新编号成数组下标（它只是派生展示值）；
+ * 2. 清掉指向"已不在这站的照片"的封面。
+ *
+ * **绝不 sort。** 需要按日期排序的老入口（文字版 / 画布版）继续用 `normalize()`。
+ */
+export function normalizeInPlaceOrder(draft: EditableJourney): EditableJourney {
+  let changed = false;
+  const stops = draft.stops.map((stop, index) => {
+    let out = stop;
+    if (stop.order !== index) {
+      out = { ...out, order: index };
+    }
+    if (out.coverPhotoId && !out.photos.some((photo) => photo.id === out.coverPhotoId)) {
+      const { coverPhotoId: _stale, ...rest } = out;
+      out = rest as EditableStop;
+    }
+    if (out !== stop) changed = true;
+    return out;
+  });
+  return changed ? { ...draft, stops } : draft;
+}
+
 /* ── 构造 ───────────────────────────────────────────────────── */
 
 export function createEmptyDraft(title: string = DEFAULT_JOURNEY_TITLE): EditableJourney {
@@ -442,7 +472,21 @@ function assignTimes(stops: readonly EditableStop[]): TimedPhoto[][] {
  *      内核按"缺省继承上一段"处理（`packages/trail/src/types.ts` 的注释）。
  */
 export function trailPhotoReport(draft: EditableJourney): TrailPhotoReport {
-  const ordered = normalize(draft).stops;
+  return trailPhotoReportOf(normalize(draft));
+}
+
+/**
+ * 积木模式专用：**按数组顺序**产出轨迹点，不按日期重排。
+ *
+ * 两个入口都调它。否则「补一次坐标 → normalize 按日期排序 → 虚拟点掉到最后」，
+ * 用户看到的是"我明明把它放在中间"。
+ */
+export function trailPhotoReportInOrder(draft: EditableJourney): TrailPhotoReport {
+  return trailPhotoReportOf(normalizeInPlaceOrder(draft));
+}
+
+function trailPhotoReportOf(draft: EditableJourney): TrailPhotoReport {
+  const ordered = draft.stops;
   const timed = assignTimes(ordered);
   const photos: Photo[] = [];
   const skippedIds: string[] = [];
@@ -518,6 +562,11 @@ export function trailPhotoReport(draft: EditableJourney): TrailPhotoReport {
 /** 只要照片的便捷入口（播放器用）。需要知道跳过了谁时用 `trailPhotoReport`。 */
 export function draftToTrailPhotos(draft: EditableJourney): Photo[] {
   return trailPhotoReport(draft).photos;
+}
+
+/** 积木模式：按数组顺序，不按日期重排。 */
+export function draftToTrailPhotosInOrder(draft: EditableJourney): Photo[] {
+  return trailPhotoReportInOrder(draft).photos;
 }
 
 /** 哪些照片不会上轨迹（列表编辑器用来提示"这 N 张没有位置"）。 */

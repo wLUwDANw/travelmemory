@@ -61,6 +61,6 @@ describe('light App —— 嵌入版进编辑器', () => {
     expect(container.textContent).toContain('正在接收主应用的照片');
     // 空态里必须给"加照片"与"加地点"两条出口，否则用户只能干等
     expect(container.querySelector('[data-action="add-photos"]')).not.toBeNull();
-    expect(container.querySelector('[data-action="add-place"]')).not.toBeNull();
+    expect(container.querySelector('[data-action="add-virtual"]')).not.toBeNull();
   });
 });
