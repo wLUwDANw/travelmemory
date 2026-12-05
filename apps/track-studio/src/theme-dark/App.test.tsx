@@ -119,12 +119,11 @@ describe('dark App smoke', () => {
     expect(container.querySelector('[data-source-id="demo:jiangnan-watertown"]')).toBeNull();
   });
 
-  it('打开两层浮层：返回一次只退一层（不跳到底）', async () => {
+  it('照片托盘已退役：没有照片按钮，也没有 photo-tray 抽屉', async () => {
     await act(async () => {
       root.render(<App />);
     });
-
-    // 先载入一份有站点的草稿（空白地图上"返回后站点还在"没有可断言的）
+    // 选一份演示，让积木里有内容
     await act(async () => {
       container.querySelector<HTMLElement>('[data-testid="source-picker-trigger"]')?.click();
     });
@@ -132,21 +131,12 @@ describe('dark App smoke', () => {
       container.querySelector<HTMLElement>('[data-source-id="demo:jiangnan-watertown"]')?.click();
     });
 
-    // 打开照片托盘（一层浮层）
-    await act(async () => {
-      container.querySelector<HTMLElement>('[data-action="photo-tray"]')?.click();
-    });
-    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).not.toBeNull();
-    // 抽屉不替换编辑器：积木还在下面
-    expect(container.querySelector('[data-testid="block-editor"]')).not.toBeNull();
-
-    // 返回一次 → 关掉托盘，回到积木列表
-    await act(async () => {
-      container.querySelector<HTMLElement>('[data-testid="workspace-back"]')?.click();
-    });
-    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).toBeNull();
-    expect(container.querySelector('[data-testid="block-editor"]')).not.toBeNull();
-    // 草稿没被返回清空：积木仍然在
     expect(container.querySelectorAll('[data-testid="block-place"]').length).toBeGreaterThan(0);
+    // 重构版 3.0：托盘整体退役
+    expect(container.querySelector('[data-action="photo-tray"]')).toBeNull();
+    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).toBeNull();
+    expect(container.querySelector('.photo-tray')).toBeNull();
+    // 顶栏也不再报"待定位张数"（那是托盘的计数）
+    expect(container.textContent).not.toContain('张待定位');
   });
 });

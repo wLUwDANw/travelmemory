@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   addPhotosToBlock,
+  appendPhotoBlocks,
   blockCoordinate,
   compileBlocks,
   insertPlaceBlock,
@@ -293,5 +294,80 @@ describe('校验规则', () => {
     const base = draft();
     const hollow = setRouteMode(base, base.stops[0].id, null);
     expect(hasBlockingIssues(validateDraft(hollow))).toBe(true);
+  });
+});
+
+/* ── 重构版 3.0：加照片不能吞掉虚拟点 / 空块 ───────────────────── */
+
+describe('加照片的吞块回归（重构版 3.0）', () => {
+  /** [地点A, 虚拟V, 地点B]，B 有照片、A 也有，V 没有。 */
+  function mixed(): EditableJourney {
+    const base = draft();
+    const withVirtual = insertVirtualBlock(base, base.stops[0].id, {
+      lat: 44.5,
+      lng: 81.05,
+      virtualType: 'home',
+    }).draft;
+    return withVirtual;
+  }
+
+  it('给 B 加照片后：A / V / B 三块都在，顺序不变', () => {
+    const base = mixed();
+    const idsBefore = base.stops.map((stop) => stop.id);
+    const target = base.stops[base.stops.length - 1];
+    const extra = photo('p9', '新照片.jpg', 0, 44.61, 81.01);
+
+    const next = addPhotosToBlock(base, target.id, [extra]);
+    expect(next.stops.map((stop) => stop.id)).toEqual(idsBefore);
+    expect(next.stops.find((stop) => stop.id === target.id)!.photos.some((p) => p.id === 'p9')).toBe(true);
+    // 虚拟点还在（它就是被旧实现删掉的那一类）
+    expect(next.stops.some((stop) => stop.blockKind === 'virtual')).toBe(true);
+  });
+
+  it('空地点块加照片后不被删（它现在有照片了）', () => {
+    const base = mixed();
+    const empty = insertPlaceBlock(base, base.stops[0].id).draft;
+    const emptyStop = empty.stops[1];
+    expect(emptyStop.photos).toHaveLength(0);
+    const next = addPhotosToBlock(empty, emptyStop.id, [photo('p10', 'x.jpg', 0, 44.5, 81)]);
+    expect(next.stops.some((stop) => stop.id === emptyStop.id)).toBe(true);
+    expect(next.stops.find((stop) => stop.id === emptyStop.id)!.photos).toHaveLength(1);
+  });
+
+  it('目标块不存在 → 原样返回同一个对象（不压历史）', () => {
+    const base = mixed();
+    expect(addPhotosToBlock(base, 'nope', [photo('p11', 'y.jpg', 0)])).toBe(base);
+  });
+
+  it('同一张照片被传两次也只进一次', () => {
+    const base = mixed();
+    const target = base.stops[base.stops.length - 1];
+    const extra = photo('p12', 'dup.jpg', 0, 44.6, 81);
+    const next = addPhotosToBlock(base, target.id, [extra, extra]);
+    const count = next.stops.flatMap((stop) => stop.photos).filter((p) => p.id === 'p12').length;
+    expect(count).toBe(1);
+  });
+
+  it('「加照片」入口：新块追加到末尾，旧块一个不少也不合并', () => {
+    const base = mixed();
+    const idsBefore = base.stops.map((stop) => stop.id);
+    const result = appendPhotoBlocks(base, [
+      photo('n1', 'a.jpg', 0, 44.7, 81.2),
+      photo('n2', 'b.jpg', 0, 44.71, 81.21),
+    ]);
+    expect(result.stopIds).toHaveLength(1);
+    expect(result.draft.stops.map((stop) => stop.id).slice(0, idsBefore.length)).toEqual(idsBefore);
+    expect(result.draft.stops).toHaveLength(idsBefore.length + 1);
+    const created = result.draft.stops[result.draft.stops.length - 1];
+    expect(created.photos.map((p) => p.id)).toEqual(['n1', 'n2']);
+    expect(created.name).toMatch(/^第 \d+ 个地点$/);
+  });
+
+  it('「加照片」入口：全是已存在的照片时不新建空块', () => {
+    const base = mixed();
+    const existingId = base.stops[0].photos[0].id;
+    const result = appendPhotoBlocks(base, [photo(existingId, 'same.jpg', 0)]);
+    expect(result.stopIds).toEqual([]);
+    expect(result.draft).toBe(base);
   });
 });

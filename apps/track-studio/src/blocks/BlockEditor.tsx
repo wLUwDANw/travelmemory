@@ -54,7 +54,6 @@ import {
   removeBlock,
   removePhotoFromBlock,
   renameBlock,
-  setBlockCover,
   setBlockLocation,
   setRouteMode,
   setVirtualMeta,
@@ -70,6 +69,7 @@ import { VIRTUAL_ICONS, virtualAria, virtualIcon } from './icons';
 import { inspectRoute, inspectStop, formatCoord, type InspectCard } from './inspect';
 import { InspectPopover, useHoverInspect } from './InspectPopover';
 import { CoordsPicker } from './CoordsPicker';
+import { PhotoLightbox } from './PhotoLightbox';
 import './blockEditor.css';
 
 export interface BlockEditorProps {
@@ -86,10 +86,6 @@ export interface BlockEditorProps {
 
   /** 加照片：目标块（`null` = 新建/未指定）。父组件负责真正选文件并写回。 */
   onAddPhotos: (stopId: string | null) => void;
-  /** 打开照片抽屉（导入完成后父组件会自己拉起来）。 */
-  onOpenPhotoTray?: () => void;
-  /** 托盘里点了一张照片：父组件按块打开选点/补坐标。 */
-  pendingPhotoCount?: number;
 
   /** 小窗选点用哪个底图（嵌入=高德，独立=格网）。 */
   mapFactory: MapFactory;
@@ -108,18 +104,6 @@ export interface BlockEditorProps {
 
   /** 某块坐标变了（嵌入口据此回写主应用照片库）。 */
   onBlockLocated?: (stopId: string, lat: number, lng: number, photos: readonly string[]) => void;
-  /** 这块的某张照片被选中（托盘高亮）。 */
-  onSelectPhoto?: (photoId: string) => void;
-  highlightedPhotoId?: string | null;
-
-  /**
-   * 托盘里点了"补全坐标"的那张照片。
-   *
-   * 交给编辑器处理的原因是：**坐标挂在块上**，照片自己没有独立落点。
-   * 传进来 → 打开它所在块的小窗 → 回调 `onLocateHandled` 清掉。
-   */
-  locatePhotoId?: string | null;
-  onLocateHandled?: () => void;
 
 }
 
@@ -140,8 +124,6 @@ export function BlockEditor({
   onBack,
   backLabel,
   onAddPhotos,
-  onOpenPhotoTray,
-  pendingPhotoCount = 0,
   mapFactory,
   onPreviewImage,
   onGenerateImage,
@@ -152,10 +134,6 @@ export function BlockEditor({
   notice,
   toast,
   onBlockLocated,
-  onSelectPhoto,
-  highlightedPhotoId,
-  locatePhotoId,
-  onLocateHandled,
 }: BlockEditorProps): JSX.Element {
   const blocks = projectBlocks(draft);
   /** 地点块的下标（= 站点下标）。缝的位置也按这个数。 */
@@ -167,28 +145,12 @@ export function BlockEditor({
   /** 新建虚拟点：先选图标 + 写补充，再去小窗选点。 */
   const [newVirtual, setNewVirtual] = useState<{ note: string; type: VirtualType } | null>(null);
   const [picker, setPicker] = useState<PickerTarget>(null);
+  /** 看大图：只记"哪一块的哪一张"，不复制照片。 */
+  const [lightbox, setLightbox] = useState<{ stopId: string; photoId: string } | null>(null);
   const [issues, setIssues] = useState<ValidationIssue[] | null>(null);
   const [focusIssue, setFocusIssue] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const hover = useHoverInspect();
-
-  /* 托盘里点了"补全坐标"：打开它所在块的小窗（照片自己不带独立落点） */
-  useEffect(() => {
-    if (!locatePhotoId) return;
-    const owner = draft.stops.find((stop) =>
-      stop.photos.some((photo) => photo.id === locatePhotoId),
-    );
-    if (owner) {
-      setPicker({
-        kind: 'point',
-        stopId: owner.id,
-        title: `给「${owner.name}」选位置`,
-      });
-    }
-    onLocateHandled?.();
-    // 只在 id 变化时触发一次
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locatePhotoId]);
 
   /* 提示 3.5 秒后自动消失（与画布版的 toast 同一节奏） */
   useEffect(() => {
@@ -321,11 +283,7 @@ export function BlockEditor({
     return (
       <div
         key={block.id}
-        className={`block block--${block.kind}${
-          highlightedPhotoId && stop.photos.some((photo) => photo.id === highlightedPhotoId)
-            ? ' is-highlighted'
-            : ''
-        }${focusIssue === block.id ? ' is-issue' : ''}`}
+        className={`block block--${block.kind}${focusIssue === block.id ? ' is-issue' : ''}`}
         data-block-id={block.id}
         data-block-kind={block.kind}
         data-photo-ids={stop.photos.map((photo) => photo.id).join(' ')}
@@ -484,12 +442,9 @@ export function BlockEditor({
                 type="button"
                 className={`block-photo${stop.coverPhotoId === photo.id ? ' is-cover' : ''}`}
                 data-photo-id={photo.id}
-                aria-label={`把 ${photo.name} 设为这块的封面`}
-                title={photo.title?.trim() || photo.name}
-                onClick={() => {
-                  commit(setBlockCover(draft, block.id, photo.id));
-                  onSelectPhoto?.(photo.id);
-                }}
+                aria-label={`看大图：${photo.title?.trim() || photo.name}`}
+                title={`${photo.title?.trim() || photo.name}（点开看大图）`}
+                onClick={() => setLightbox({ stopId: block.id, photoId: photo.id })}
               >
                 {photo.thumbnailDataUrl ? <img src={photo.thumbnailDataUrl} alt="" /> : null}
                 <span
@@ -674,7 +629,6 @@ export function BlockEditor({
         {topSlot}
         <span className="fl-chip fl-chip--plain" data-testid="block-status">
           {pointCount} 个地点 · {Math.max(0, pointCount - 1)} 段轨迹
-          {pendingPhotoCount > 0 ? ` · ${pendingPhotoCount} 张待定位` : ''}
         </span>
       </div>
 
@@ -696,17 +650,15 @@ export function BlockEditor({
             <div className="block-empty" data-testid="block-empty">
               <p className="block-empty-title">还没有地点</p>
               <p className="block-empty-body">
-                先加一个地点积木，再往里放照片；地点之间会自动留出一段轨迹。
+                「加照片」会把选中的照片做成一个地点积木；「加新地点」先给一个空积木，
+                再往里放图。两者都在末尾追加，不会动已有的积木。
               </p>
               <div className="block-actions">
-                <button type="button" className="btn btn-primary" data-action="add-place" onClick={() => handleAddPlace(null)}>
-                  ＋ 地点
-                </button>
-                <button type="button" className="btn btn-ghost" data-action="add-photos" onClick={() => onAddPhotos(null)}>
+                <button type="button" className="btn btn-primary" data-action="add-photos" onClick={() => onAddPhotos(null)}>
                   加照片
                 </button>
-                <button type="button" className="btn btn-ghost" data-action="add-virtual" onClick={handleAddVirtual}>
-                  ＋ 虚拟点
+                <button type="button" className="btn btn-ghost" data-action="add-place" onClick={() => handleAddPlace(null)}>
+                  加新地点
                 </button>
               </div>
             </div>
@@ -837,7 +789,7 @@ export function BlockEditor({
 
         <div className="dock-group">
           <button type="button" className="btn btn-ghost" data-action="add-place" onClick={() => handleAddPlace(null)}>
-            ＋ 地点
+            ＋ 新地点
           </button>
           <button type="button" className="btn btn-ghost" data-action="add-virtual" onClick={handleAddVirtual}>
             ＋ 虚拟点
@@ -845,11 +797,6 @@ export function BlockEditor({
           <button type="button" className="btn btn-ghost" data-action="validate" onClick={() => setIssues(validateDraft(draft))}>
             校验
           </button>
-          {onOpenPhotoTray ? (
-            <button type="button" className="btn btn-ghost" data-action="photo-tray" onClick={onOpenPhotoTray}>
-              照片{pendingPhotoCount > 0 ? `（${pendingPhotoCount}）` : ''}
-            </button>
-          ) : null}
         </div>
 
         <div className="dock-group dock-group--export">
@@ -883,6 +830,17 @@ export function BlockEditor({
         mapFactory={mapFactory}
         onPick={handlePick}
         onCancel={() => setPicker(null)}
+      />
+
+      <PhotoLightbox
+        open={lightbox !== null}
+        photos={
+          lightbox
+            ? (draft.stops.find((stop) => stop.id === lightbox.stopId)?.photos ?? [])
+            : []
+        }
+        photoId={lightbox?.photoId ?? null}
+        onClose={() => setLightbox(null)}
       />
 
       <InspectPopover

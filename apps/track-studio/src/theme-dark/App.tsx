@@ -76,7 +76,7 @@ import {
 } from '../core/editorHistory';
 import { BlockEditor } from '../blocks/BlockEditor';
 import { StillPreview } from '../blocks/StillPreview';
-import { addPhotosToBlock } from '../blocks/model';
+import { addPhotosToBlock, appendPhotoBlocks } from '../blocks/model';
 import { gridMapFactory } from '../map/editorMap';
 import { ListEditor } from '../editor/ListEditor';
 import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
@@ -88,15 +88,11 @@ import {
   createNav,
   dropLayer,
   popFrame,
-  pushFrame,
-  setSelectedPhoto,
   setTextDraft,
   type NavState,
 } from '../navigation/workspaceNav';
 import { SourcePicker, type SourceGroup } from '../editor/SourcePicker';
-import { PhotoTray, trayPhotos } from '../editor/PhotoTray';
 import { FloatingDrawer } from '../ui/floating/Floating';
-import { appendPhotos, setPhotoLocation } from '../core/editorModel';
 import { createGridMap, type GridMapController } from '../map/gridMap';
 import { DonePanel } from './ui/DonePanel';
 import { Hud, type HudHandle } from './ui/Hud';
@@ -104,6 +100,7 @@ import { Landing } from './ui/Landing';
 import { SetupPanel } from './ui/SetupPanel';
 import { Timeline, type TimelineHandle } from './ui/Timeline';
 import { panoramaView, type CameraMode, type PanoramaView } from '../core/cameraMode';
+import { drawSceneCapsules, gradientCapsuleImage, type SceneCapsuleMeta } from '../blocks/capsule';
 import './styles.css';
 
 type Mode = 'landing' | 'setup' | 'edit' | 'play' | 'done';
@@ -164,9 +161,11 @@ interface PlayStageProps {
   onBack: () => void;
   /** 录制完成，把 Blob 交给上层进完成页。 */
   onExported: (blob: Blob) => void;
+  /** 胶囊类型（虚拟点画半尺寸图标）。没有就全部按照片处理。 */
+  capsuleMeta?: Map<string, SceneCapsuleMeta>;
 }
 
-function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element {
+function PlayStage({ journey, onBack, onExported, capsuleMeta }: PlayStageProps): JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hudRef = useRef<HudHandle>(null);
@@ -191,6 +190,37 @@ function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element
   const [playing, setPlaying] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
   const cameraModeRef = useRef<CameraMode>('follow');
+  /**
+   * 胶囊素材（阶段 22 重构版 3.0）：封面图按 id 预解码，meta 说明哪一点是虚拟点。
+   * 每帧只查表，不在主循环里 new Image。
+   */
+  const capsuleRef = useRef<{ images: Map<string, CanvasImageSource>; meta: Map<string, SceneCapsuleMeta> }>({
+    images: new Map(),
+    meta: new Map(),
+  });
+  useEffect(() => {
+    const images = new Map<string, CanvasImageSource>();
+    const meta = new Map<string, SceneCapsuleMeta>();
+    for (const photo of journey.photos) {
+      const virtual = photo.id.startsWith('virtual:');
+      meta.set(photo.id, {
+        kind: virtual ? 'virtual' : 'photo',
+        ...(virtual ? { virtualType: undefined } : {}),
+      });
+      if (photo.thumb) {
+        const image = new Image();
+        image.onload = () => images.set(photo.id, image);
+        image.src = photo.thumb;
+      } else if (photo.gradient) {
+        // 演示照片没有 dataURL，只有渐变：画一张离屏图，胶囊里就有"那张图"的配色
+        const painted = gradientCapsuleImage(photo.gradient);
+        if (painted) images.set(photo.id, painted);
+      }
+    }
+    // 外部给的类型信息优先（虚拟点的 virtualType 只有 App 知道）
+    if (capsuleMeta) for (const [id, value] of capsuleMeta) meta.set(id, value);
+    capsuleRef.current = { images, meta };
+  }, [journey, capsuleMeta]);
   const [speed, setSpeed] = useState(1);
   const [mapReady, setMapReady] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -415,6 +445,16 @@ function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element
       drawState.anchors = EMPTY_ANCHORS;
       drawState.anchorCount = 0;
       renderer.draw(drawState);
+
+      // 胶囊画在轨迹之上：与效果图、积木卡同一套几何
+      const capsuleCtx = canvasRef.current?.getContext('2d');
+      if (capsuleCtx) {
+        drawSceneCapsules(capsuleCtx, scene, proj, {
+          ids: journey.photos.map((item) => item.id),
+          images: capsuleRef.current.images,
+          meta: capsuleRef.current.meta,
+        });
+      }
 
       const hud = hudRef.current;
       if (hud) {
@@ -641,8 +681,6 @@ function DarkApp(): JSX.Element {
   const photoTargetRef = useRef<string | null>(null);
   /** 一行临时提示，几秒后自动消失。 */
   const [toastText, setToastText] = useState<string | null>(null);
-  /** 刚刚导入的照片 id（托盘里置顶并标"刚刚导入"）。 */
-  const [justImported, setJustImported] = useState<string[]>([]);
   /** 从系统相册导入的照片（内存态，关页即丢）。 */
   const [photos, setPhotos] = useState<SystemPhoto[]>([]);
   /**
@@ -685,14 +723,12 @@ function DarkApp(): JSX.Element {
   /** 来源选择器展开状态（它自己也是一层，但不需要进栈：没有"返回它"的语义）。 */
   const [sourceOpen, setSourceOpen] = useState(false);
   /** 正在等"点地图定位置"的那张照片。 */
-  const [placingPhotoId, setPlacingPhotoId] = useState<string | null>(null);
   /**
    * 右键"在此处补坐标"记下的落点：等用户在托盘里挑一张照片。
    *
    * 与 `placingPhotoId` 是两个方向：那个是"先选照片、再点地图"，
    * 这个是"先点地图、再选照片"。两种顺序用户都会用，不能只支持半边。
    */
-  const [pendingPlaceAt, setPendingPlaceAt] = useState<{ lat: number; lng: number } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -810,14 +846,14 @@ function DarkApp(): JSX.Element {
       setDraftHistory((state) =>
         commit(
           state,
-          target ? addPhotosToBlock(state.present, target, picked) : appendPhotos(state.present, picked),
+          target
+            ? addPhotosToBlock(state.present, target, picked)
+            : appendPhotoBlocks(state.present, picked).draft,
         ),
       );
       setDraftActive(true);
-      setJustImported(picked.map((photo) => photo.id));
-      setToastText(`已导入 ${picked.length} 张照片，已在照片托盘中显示`);
+      setToastText(`已把 ${picked.length} 张照片加到积木里`);
       // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
-      setNav((state) => pushFrame(state, 'photo-tray'));
       setMode('edit');
     } catch {
       setError('读取照片失败。请重试，或换一个浏览器。');
@@ -868,8 +904,6 @@ function DarkApp(): JSX.Element {
     setDraftActive(true);
     // 换来源等于回到工作台根层（原来的抽屉/面板都不再属于新数据）
     setNav(createNav());
-    setPlacingPhotoId(null);
-    setJustImported([]);
     // 选完来源把视野装进这趟行程（用户要求"窗口正好能把轨迹全部罩住"）
     setMode('edit');
   }, []);
@@ -920,9 +954,6 @@ function DarkApp(): JSX.Element {
   /** 清空之后要把界面状态一起复位（选中、补坐标、输入草稿、来源名）。 */
   const handleClear = useCallback((): void => {
     draftActions.clear();
-    setPlacingPhotoId(null);
-    setPendingPlaceAt(null);
-    setJustImported([]);
     setToastText(null);
     setSourceName(null);
     setNav(createNav());
@@ -997,6 +1028,30 @@ function DarkApp(): JSX.Element {
     });
     if (result) downloadBlob(result.blob, result.filename);
   }, [exportDraft]);
+
+  /**
+   * 演示里的胶囊类型：虚拟点要画成半尺寸图标，照片地点要多张圆点。
+   * 从草稿推导（演示线没有草稿时为空，全部按照片处理）。
+   */
+  const playCapsuleMeta = useMemo(() => {
+    const meta = new Map<string, SceneCapsuleMeta>();
+    const source = draftActive ? draftHistory.present : null;
+    if (!source) return meta;
+    for (const stop of source.stops) {
+      const virtual = stop.blockKind === 'virtual';
+      for (const photo of stop.photos) {
+        meta.set(photo.id, {
+          kind: virtual ? 'virtual' : 'photo',
+          ...(virtual ? { virtualType: stop.virtualType } : {}),
+          multi: stop.photos.length > 1,
+        });
+      }
+      if (virtual) {
+        meta.set(`virtual:${stop.id}`, { kind: 'virtual', virtualType: stop.virtualType });
+      }
+    }
+    return meta;
+  }, [draftActive, draftHistory.present]);
 
   const handleExported = useCallback((blob: Blob) => {
     setVideoBlob(blob);
@@ -1155,13 +1210,7 @@ function DarkApp(): JSX.Element {
     const draft = draftHistory.present;
     const skipped = unplacedPhotoIds(draft).length;
     const scopeChoice = draft.viewScopeOverride ?? 'auto';
-    const pendingPhotos = trayPhotos(draft).filter((photo) => !photo.placed).length;
 
-    /** 打开一层浮层（抽屉 / 面板）。同层重复点不会叠两个。 */
-    const openLayer = (next: Parameters<typeof pushFrame>[1]): void => {
-      setEditorView(next === 'list' ? 'list' : 'canvas');
-      setNav((state) => pushFrame(state, next));
-    };
     /**
      * 关掉指定层（不是"关掉栈顶"）。
      *
@@ -1170,10 +1219,8 @@ function DarkApp(): JSX.Element {
      */
     const closeLayer = (target: 'list' | 'photo-tray'): void => {
       setNav((state) => dropLayer(state, target));
-      if (target === 'photo-tray') setPendingPlaceAt(null);
     };
     const closeList = (): void => closeLayer('list');
-    const closeTray = (): void => closeLayer('photo-tray');
 
     /** 同时开两层抽屉时收窄，否则窄屏上两张会互相盖住（实测 746px 下压掉一半）。 */
     const twoDrawers =
@@ -1198,8 +1245,7 @@ function DarkApp(): JSX.Element {
       }
       // 栈空 = 已经在工作台根层。独立版没有上层，这里只收起临时状态 ——
       // **不能**偷偷加载演示数据：用户明确要求"我选择之后才有演示轨迹"。
-      setPlacingPhotoId(null);
-      setToastText(null);
+        setToastText(null);
     };
 
     const goPlay = (): void => setMode('play');
@@ -1244,9 +1290,6 @@ function DarkApp(): JSX.Element {
           canRedo={canRedo(draftHistory)}
           onBack={handleBack}
           backLabel={navCanBack(nav) ? '← 返回' : '← 重来'}
-          onOpenPhotoTray={() => openLayer('photo-tray')}
-          pendingPhotoCount={pendingPhotos}
-          highlightedPhotoId={nav.selectedPhotoId}
           mapFactory={gridMapFactory}
           toast={toastText}
           onClear={handleClear}
@@ -1289,41 +1332,6 @@ function DarkApp(): JSX.Element {
                   />
                 </FloatingDrawer>
               )}
-              {nav.stack.some((frame) => frame.layer === 'photo-tray') && (
-                <FloatingDrawer
-                  side="left"
-                  title="照片"
-                  onClose={closeTray}
-                  width={twoDrawers ? 292 : 320}
-                  testId="photo-tray-drawer"
-                >
-                  <PhotoTray
-                    draft={draft}
-                    onCommand={draftActions.trayCommand}
-                    selectedPhotoId={nav.selectedPhotoId}
-                    placingPhotoId={placingPhotoId}
-                    highlightIds={justImported}
-                    pickAtActive={pendingPlaceAt !== null}
-                    onPickAt={(photoId) => {
-                      if (pendingPlaceAt) {
-                        applyDraft(
-                          setPhotoLocation(draft, photoId, pendingPlaceAt.lat, pendingPlaceAt.lng),
-                        );
-                        setNav((state) => setSelectedPhoto(state, photoId));
-                      }
-                      setPendingPlaceAt(null);
-                    }}
-                    onSelect={(photoId) =>
-                      setNav((state) => setSelectedPhoto(state, photoId))
-                    }
-                    onLocate={(photoId) => {
-                      setPendingPlaceAt(null);
-                      setPlacingPhotoId(photoId);
-                    }}
-                    onAddPhotos={handlePickFiles}
-                  />
-                </FloatingDrawer>
-              )}
             </>
           }
         />
@@ -1349,7 +1357,14 @@ function DarkApp(): JSX.Element {
   }
 
   if (mode === 'play' && journey && journey.track.length > 0) {
-    return <PlayStage journey={journey} onBack={handleBackFromPlay} onExported={handleExported} />;
+    return (
+      <PlayStage
+        journey={journey}
+        onBack={handleBackFromPlay}
+        onExported={handleExported}
+        capsuleMeta={playCapsuleMeta}
+      />
+    );
   }
 
   if (mode === 'done') {

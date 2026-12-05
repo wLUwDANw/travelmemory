@@ -281,7 +281,7 @@ export function createEmptyDraft(title: string = DEFAULT_JOURNEY_TITLE): Editabl
  * 抽出来是因为 `draftFromSystemPhotos` 与 `appendPhotos` 都要构造它 ——
  * 两份手写的字段列表在加 `sourceKind` 时必然会漏掉一处（第二次踩）。
  */
-function toEditablePhoto(photo: SystemPhoto): EditablePhoto {
+export function toEditablePhoto(photo: SystemPhoto): EditablePhoto {
   const out: EditablePhoto = {
     id: photo.id,
     name: photo.name,

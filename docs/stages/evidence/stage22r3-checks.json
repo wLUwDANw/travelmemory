@@ -1,0 +1,16 @@
+{
+  "tray": {
+    "tray": 0,
+    "action": 0,
+    "drawer": 0
+  },
+  "lightbox": {
+    "open": true,
+    "img": true
+  },
+  "demo": {
+    "follow": true,
+    "panorama": true
+  },
+  "capturedAt": "2026-12-05T04:52:53.164Z"
+}

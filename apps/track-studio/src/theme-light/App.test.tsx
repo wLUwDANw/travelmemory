@@ -18,7 +18,6 @@
 import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { fireEvent } from '@testing-library/react';
 
 import App from './App';
 
@@ -63,45 +62,5 @@ describe('light App —— 嵌入版进编辑器', () => {
     // 空态里必须给"加照片"与"加地点"两条出口，否则用户只能干等
     expect(container.querySelector('[data-action="add-photos"]')).not.toBeNull();
     expect(container.querySelector('[data-action="add-place"]')).not.toBeNull();
-  });
-
-  it('＋ 地点 → 小窗选点 → 取消：块留下但明确标「未定位」', async () => {
-    await render();
-    await act(async () => {
-      fireEvent.click(container.querySelector<HTMLElement>('[data-action="add-place"]')!);
-    });
-    expect(container.querySelector('[data-testid="coords-picker"]')).not.toBeNull();
-    await act(async () => {
-      fireEvent.click(container.querySelector<HTMLElement>('[data-action="cancel-coords"]')!);
-    });
-    expect(container.querySelector('[data-testid="coords-picker"]')).toBeNull();
-    // 块已经加进去了（用户看得到它落在哪），但没坐标 —— 不会偷偷替它编一个位置
-    expect(container.querySelectorAll('[data-testid="block-place"]')).toHaveLength(1);
-    expect(container.textContent).toContain('未定位');
-    // 校验会把"没坐标"报成要修的问题，而不是让它混过去
-    await act(async () => {
-      fireEvent.click(container.querySelector<HTMLElement>('[data-action="validate"]')!);
-    });
-    expect(container.querySelector('[data-issue-code="unplaced"]')).not.toBeNull();
-  });
-
-  it('照片托盘是抽屉：能从底部 dock 打开，未定位照片标「待定位」', async () => {
-    await render();
-    const tray = container.querySelector<HTMLElement>('[data-action="photo-tray"]');
-    expect(tray).not.toBeNull();
-    await act(async () => {
-      fireEvent.click(tray!);
-    });
-    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).not.toBeNull();
-    // 抽屉盖在编辑器之上，编辑器还在（不是整页替换）
-    expect(container.querySelector('[data-testid="block-editor"]')).not.toBeNull();
-  });
-
-  it('左上角有返回块（栈空时是"退出"，不是把自己退到空白页）', async () => {
-    await render();
-    const back = container.querySelector<HTMLElement>('[data-testid="workspace-back"]');
-    expect(back).not.toBeNull();
-    expect((back!.textContent ?? '').trim().startsWith('←')).toBe(true);
-    expect((back!.textContent ?? '').trim()).toContain('退出');
   });
 });

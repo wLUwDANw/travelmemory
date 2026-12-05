@@ -56,7 +56,8 @@ NOT RUN / 未实测（真高德底图、真机 MediaRecorder、真实 EXIF 点�
 | [stage22-context-actions-and-routes.md](./stage22-context-actions-and-routes.md)（**已归档**） | 阶段 22.2：右键驱动编辑 / 自动连线 / 多选成组 / 操作胶囊 | 未验证 | 1226 / 651 全绿；五处右键 + 组封面 + 线段命中区；真机长按与真实后端照片链路待人工（**照片左键拖动已在 22.3 退役**） |
 | [stage22-scroll-view-photo-move-and-sync.md](./stage22-scroll-view-photo-move-and-sync.md)（**已归档**） | 阶段 22.3：可见滚动条 / 视图稳定 / 照片移动 / 坐标同步分流 / 前债补正 | 未验证 | 可见滚动条统一 token、fit 白名单、左键拖照片退役、右键移动现有照片、三类照片同步分流；真机触摸与真实后端 PATCH 待人工 |
 | [stage22-block-editor-rewrite.md](./stage22-block-editor-rewrite.md)（**已归档**） | 阶段 22 重构版：积木式行程编辑器（**现行真相**） | 未验证 | 地点/轨迹积木、长按抬起插缝、小窗选点、出口校验、虚拟点图标；相机双模式与录制矢量底图未做；真机触摸/真实 Key 待人工 |
-| [stage22-block-editor-rewrite-2.md](./stage22-block-editor-rewrite-2.md) | 阶段 22 重构版 2.0：交互收敛与出口补全（**现行真相**） | 未验证 | 拖动退役、虚拟点上轨迹、小窗轮廓、效果图不裁切、演示双相机模式；高德快照与 canvas hover 未做 |
+| [stage22-block-editor-rewrite-2.md](./stage22-block-editor-rewrite-2.md)（**已归档**） | 阶段 22 重构版 2.0：交互收敛与出口补全（**现行真相**） | 未验证 | 拖动退役、虚拟点上轨迹、小窗轮廓、效果图不裁切、演示双相机模式；高德快照与 canvas hover 未做 |
+| [stage22-block-editor-rewrite-3.md](./stage22-block-editor-rewrite-3.md) | 阶段 22 重构版 3.0：托盘退役、吞块修复、胶囊统一（**现行真相**） | 未验证 | 无照片托盘 + 大图查看器；加照片不删块；效果图/演示统一胶囊；演示 hover 未做 |
 
 ## 每份文档固定包含
 

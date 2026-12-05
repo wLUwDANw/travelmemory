@@ -34,6 +34,7 @@ import {
 
 import { stopCoordinate, type EditableJourney, type VirtualType } from './editorModel';
 import { virtualIcon } from '../blocks/icons';
+import { CAPSULE_METRICS, drawPhotoCapsuleInRect, drawVirtualCapsule } from '../blocks/capsule';
 
 export const EXPORT_WIDTH = 1600;
 export const EXPORT_HEIGHT = 1000;
@@ -41,8 +42,10 @@ const PADDING = 96;
 const HEADER = 132;
 /** 底部留给站点标签的高度（否则最后一排地名会被裁掉）。 */
 const LABEL_RESERVE = 84;
-const THUMB_W = 132;
-const THUMB_H = 96;
+/** 导出图上的胶囊缩放：1600×1000 上 1x 太小，2x 才看得清缩略图。 */
+const CAPSULE_SCALE = 2;
+const THUMB_W = CAPSULE_METRICS.photo.w * CAPSULE_SCALE;
+const THUMB_H = CAPSULE_METRICS.photo.h * CAPSULE_SCALE;
 
 export interface ExportLine {
   x1: number;
@@ -67,10 +70,16 @@ export interface ExportStop {
 }
 
 export interface ExportThumb {
+  /** 属于哪一站（胶囊要能找回自己的坐标）。 */
+  stopId: string;
+  /** 胶囊**本体**矩形（不含尾巴）。 */
   x: number;
   y: number;
   w: number;
   h: number;
+  /** 尾巴尖 = 站点原坐标（避让之后仍然指回这里）。 */
+  tailX: number;
+  tailY: number;
   dataUrl: string;
 }
 
@@ -196,18 +205,20 @@ export function planJourneyImage(
     const dx = ((index % 3) - 1) * 36;
     const dy = (index % 2) * 34;
     thumbs.push({
+      stopId: stop.id,
+      // 胶囊为了避让会平移，但**尾巴尖永远指回站点坐标**（`tailX/tailY`）
       x: Math.max(
         PADDING / 2,
         Math.min(width - THUMB_W - PADDING / 2, at.x - THUMB_W / 2 + dx),
       ),
-      // 上下都要夹：只夹上边时，靠近画布底部的站会把缩略图推出画外
-      // （用户看到的就是"效果图下边被砍掉"）。
       y: Math.max(
         HEADER,
-        Math.min(height - THUMB_H - 24, at.y - THUMB_H - 26 - dy),
+        Math.min(height - THUMB_H - CAPSULE_METRICS.photo.tail * CAPSULE_SCALE - 16, at.y - THUMB_H - 30 - dy),
       ),
       w: THUMB_W,
       h: THUMB_H,
+      tailX: at.x,
+      tailY: at.y,
       dataUrl: cover.thumbnailDataUrl,
     });
   });
@@ -224,54 +235,6 @@ export function planJourneyImage(
     thumbs,
     skipped: draft.stops.length - placed.length,
   };
-}
-
-/**
- * 在 `(cx, cy)` 画一枚虚拟点图标（边长 `size`，即"半尺寸胶囊"的视觉口径）。
- *
- * 用 `Path2D` 直接吃图标注册表里的 SVG path —— 只在这一处，不另写一套图形。
- * `Path2D` 不存在时（老浏览器 / 假 ctx）退化成一个小方框，图仍然可辨。
- */
-function drawVirtualIcon(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  size: number,
-  type: VirtualType | undefined,
-): void {
-  const icon = virtualIcon(type);
-  const half = size / 2;
-  ctx.save();
-  // 底盘：让图标在深色轨迹线上也有对比
-  ctx.beginPath();
-  ctx.fillStyle = 'rgba(8,18,31,0.86)';
-  ctx.arc(cx, cy, half + 3, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(125,211,252,0.7)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.translate(cx - half, cy - half);
-  ctx.scale(size / 24, size / 24);
-  ctx.strokeStyle = '#7dd3fc';
-  ctx.fillStyle = '#7dd3fc';
-  ctx.lineWidth = 1.8;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  const strokePaths = new Set(icon.strokePaths ?? []);
-  const canPath = typeof Path2D === 'function';
-  for (const d of icon.paths) {
-    if (canPath) {
-      const path = new Path2D(d);
-      if (strokePaths.has(d)) ctx.stroke(path);
-      else ctx.fill(path);
-      continue;
-    }
-    ctx.strokeRect(4, 4, 16, 16);
-    break;
-  }
-  ctx.restore();
 }
 
 /** `renderJourneyImage` 需要的外部能力（便于测试注入）。 */
@@ -313,14 +276,22 @@ export function renderJourneyImage(
   }
   ctx.setLineDash([]);
 
-  // 缩略图（没解码成功的跳过，不画白框）
+  // 照片胶囊（重构版 3.0：不再裸贴缩略图）
+  const stopById = new Map(plan.stops.map((stop) => [stop.id, stop]));
   for (const thumb of plan.thumbs) {
-    const image = hooks.images?.get(thumb.dataUrl);
-    if (!image) continue;
-    ctx.drawImage(image, thumb.x, thumb.y, thumb.w, thumb.h);
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(thumb.x, thumb.y, thumb.w, thumb.h);
+    const image = hooks.images?.get(thumb.dataUrl) ?? null;
+    const stop = stopById.get(thumb.stopId);
+    drawPhotoCapsuleInRect(
+      ctx,
+      { left: thumb.x, top: thumb.y, width: thumb.w, height: thumb.h },
+      { x: thumb.tailX, y: thumb.tailY },
+      image,
+      {
+        scale: CAPSULE_SCALE,
+        multi: Boolean(stop && (stop.index > 0) && false),
+        tailTo: { x: thumb.tailX, y: thumb.tailY },
+      },
+    );
   }
 
   // 站点：**虚拟点画图标**（半尺寸），照片地点画圆点。
@@ -328,15 +299,20 @@ export function renderJourneyImage(
   // 不存在"图上是个房子、列表里是张床"。
   for (const stop of plan.stops) {
     if (stop.kind === 'virtual') {
-      drawVirtualIcon(ctx, stop.x, stop.y, 13, stop.virtualType);
+      // 半尺寸虚拟胶囊（与积木卡、地图胶囊同一套几何）
+      drawVirtualCapsule(ctx, { x: stop.x, y: stop.y }, virtualIcon(stop.virtualType), {
+        scale: CAPSULE_SCALE,
+      });
       continue;
     }
+    const hasCapsule = plan.thumbs.some((thumb) => thumb.stopId === stop.id);
     ctx.beginPath();
     ctx.fillStyle = '#7dd3fc';
-    ctx.arc(stop.x, stop.y, 9, 0, Math.PI * 2);
+    // 有胶囊时只留一个小锚点（尾巴尖指的就是它），没有胶囊才画大圆点
+    ctx.arc(stop.x, stop.y, hasCapsule ? 3.5 : 9, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#04121f';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = hasCapsule ? 2 : 3;
     ctx.stroke();
   }
 

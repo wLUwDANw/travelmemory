@@ -40,6 +40,12 @@ import { mercX, mercY, wgs84ToGcj02 } from '@travelmemory/geo';
 import { initMap, type MapController } from '../map/controller';
 import { computeSegmentDurations, qToDistance, totalDurationSeconds } from '../../core/speedCurve';
 import { panoramaView, type CameraMode, type PanoramaView } from '../../core/cameraMode';
+import {
+  drawSceneCapsules,
+  gradientCapsuleImage,
+  type SceneCapsuleInput,
+  type SceneCapsuleMeta,
+} from '../../blocks/capsule';
 import { canRecord, recordCanvas } from '../../core/videoRecorder';
 
 /** 下发地图中心的最小间隔（毫秒）——见文件头第 4 条。 */
@@ -258,9 +264,11 @@ export interface PlayStageProps {
   journey: Journey;
   onBack: () => void;
   onExported: (blob: Blob) => void;
+  /** 胶囊类型（虚拟点画半尺寸图标）。没有就全部按照片处理。 */
+  capsuleMeta?: Map<string, SceneCapsuleMeta>;
 }
 
-export function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element {
+export function PlayStage({ journey, onBack, onExported, capsuleMeta }: PlayStageProps): JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rangeRef = useRef<HTMLInputElement>(null);
@@ -282,6 +290,25 @@ export function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.
    */
   const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
   const cameraModeRef = useRef<CameraMode>('follow');
+  /** 胶囊素材：封面图按 id 预解码，主循环里只查表。 */
+  const capsuleImagesRef = useRef<Map<string, CanvasImageSource>>(new Map());
+  useEffect(() => {
+    const images = new Map<string, CanvasImageSource>();
+    for (const photo of journey.photos) {
+      if (photo.thumb) {
+        const image = new Image();
+        image.onload = () => images.set(photo.id, image);
+        image.src = photo.thumb;
+        continue;
+      }
+      if (photo.gradient) {
+        // 演示照片没有 dataURL，只有渐变：画一张离屏图，胶囊里就有"那张图"的配色
+        const painted = gradientCapsuleImage(photo.gradient);
+        if (painted) images.set(photo.id, painted);
+      }
+    }
+    capsuleImagesRef.current = images;
+  }, [journey]);
   const [speed, setSpeed] = useState(1);
   const [fallback, setFallback] = useState(false);
   const [mapReady, setMapReady] = useState(false);
@@ -520,6 +547,14 @@ export function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.
       frameData.height = renderer.height;
       frameData.dpr = renderer.dpr;
       drawLightFrame(ctx2d, frameData);
+
+      // 胶囊层（重构版 3.0）：位置每帧从 proj 现算，相机一动它就跟着走
+      const capsuleInput: SceneCapsuleInput = {
+        ids: journey.photos.map((item) => item.id),
+        images: capsuleImagesRef.current,
+        ...(capsuleMeta ? { meta: capsuleMeta } : {}),
+      };
+      drawSceneCapsules(ctx2d, scene, proj, capsuleInput);
 
       // 进度条直接写 DOM：60fps 的 setState 会把主线程吃掉
       const range = rangeRef.current;

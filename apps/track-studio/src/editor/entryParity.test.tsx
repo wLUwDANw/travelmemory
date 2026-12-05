@@ -83,6 +83,9 @@ describe('两个入口的积木编辑器一致', () => {
     // 主编辑地图在两边都不该出现
     expect(dark.hasMainMap).toBe(false);
     expect(light.hasMainMap).toBe(false);
+    // 重构版 3.0：照片托盘整体退役，两边都不许再有入口
+    expect(container.querySelector('[data-action="photo-tray"]')).toBeNull();
+    expect(container.querySelector('.photo-tray')).toBeNull();
 
     expect(light.actions).toEqual(dark.actions);
     expect(light.hasBack).toBe(dark.hasBack);

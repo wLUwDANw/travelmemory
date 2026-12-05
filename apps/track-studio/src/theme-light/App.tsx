@@ -57,7 +57,6 @@ import {
   draftFromSystemPhotos,
   draftToBundle,
   draftToTrailPhotos,
-  setPhotoLocation,
   unplacedPhotoIds,
   type EditableJourney,
 } from '../core/editorModel';
@@ -73,7 +72,8 @@ import {
 } from '../core/editorHistory';
 import { BlockEditor } from '../blocks/BlockEditor';
 import { StillPreview } from '../blocks/StillPreview';
-import { addPhotosToBlock } from '../blocks/model';
+import { addPhotosToBlock, appendPhotoBlocks } from '../blocks/model';
+import type { SceneCapsuleMeta } from '../blocks/capsule';
 import { exportJourneyPng, type RenderHooks } from '../core/imageExport';
 import {
   loadProvinces,
@@ -82,7 +82,6 @@ import {
 } from '../map/chinaOutline';
 import { createTilesEditorMap } from '../online/tilesMap';
 import { ListEditor } from '../editor/ListEditor';
-import { PhotoTray, trayPhotos } from '../editor/PhotoTray';
 import { SourcePicker, type SourceGroup } from '../editor/SourcePicker';
 import { FloatingDrawer } from '../ui/floating/Floating';
 import { demoSummaries, demoToDraft } from '../core/demoSources';
@@ -91,8 +90,6 @@ import {
   createNav,
   dropLayer,
   popFrame,
-  pushFrame,
-  setSelectedPhoto,
   setTextDraft,
   type NavState,
 } from '../navigation/workspaceNav';
@@ -154,17 +151,13 @@ function ThemeLightApp(): JSX.Element {
   const [nav, setNav] = useState<NavState>(createNav);
   const [sourceOpen, setSourceOpen] = useState(false);
   /** 正在等"点地图定位置"的那张照片。 */
-  const [placingPhotoId, setPlacingPhotoId] = useState<string | null>(null);
   /** 右键"在此处补坐标"记下的落点（等用户在托盘里挑一张）。 */
-  const [pendingPlaceAt, setPendingPlaceAt] = useState<{ lat: number; lng: number } | null>(null);
   /** 一行临时提示。 */
   const [toastText, setToastText] = useState<string | null>(null);
   /** 效果图预览（阶段 22 重构版）。 */
   const [stillOpen, setStillOpen] = useState(false);
   /** 托盘里点了"补全坐标"的那张：交给块编辑器打开它所在块的小窗。 */
-  const [locatePhotoId, setLocatePhotoId] = useState<string | null>(null);
   /** 刚导入/刚收到的照片：托盘置顶 + "刚刚导入"角标。 */
-  const [justImported, setJustImported] = useState<string[]>([]);
   /** 当前来源显示名。 */
   const [sourceName, setSourceName] = useState<string | null>(null);
   /**
@@ -242,10 +235,7 @@ function ThemeLightApp(): JSX.Element {
   /** 清空：复位界面状态，但**不动**照片库与宿主连接。 */
   const handleClear = useCallback((): void => {
     draftActions.clear();
-    setPlacingPhotoId(null);
-    setPendingPlaceAt(null);
-    setJustImported([]);
-    setToastText(null);
+                setToastText(null);
     setSourceName(null);
     setNav(createNav());
     // 阶段 22.3：**清空不动视野**（与深色版同一条）
@@ -300,10 +290,8 @@ function ThemeLightApp(): JSX.Element {
         setLibraryIds(new Set(photos.map((photo) => photo.id)));
         setInjectedPhotos(photos);
         setInitReceived(true);
-        setJustImported([]);
-        setNav(createNav());
-        setPlacingPhotoId(null);
-      },
+                setNav(createNav());
+              },
       onPhotosUpdate: (next) => {
         libraryPhotosRef.current = next;
         setLibraryIds(new Set(next.map((photo) => photo.id)));
@@ -360,14 +348,12 @@ function ThemeLightApp(): JSX.Element {
         state,
         targetStopId
           ? addPhotosToBlock(state.present, targetStopId, picked)
-          : appendPhotos(state.present, picked),
+          : appendPhotoBlocks(state.present, picked).draft,
       ),
     );
     setInitReceived(true);
-    setJustImported(picked.map((photo) => photo.id));
-    setToastText(`已导入 ${picked.length} 张照片，已在照片托盘中显示`);
+        setToastText(`已把 ${picked.length} 张照片加到积木里`);
     // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
-    setNav((state) => pushFrame(state, 'photo-tray'));
   }, []);
 
   const handlePickFiles = useCallback(async (targetStopId?: string | null): Promise<void> => {
@@ -469,6 +455,25 @@ function ThemeLightApp(): JSX.Element {
 
   /* ── 页面流转 ─────────────────────────────────────────────── */
 
+  /** 演示里的胶囊类型：虚拟点画半尺寸图标，多张照片画圆点。 */
+  const playCapsuleMeta = useMemo(() => {
+    const meta = new Map<string, SceneCapsuleMeta>();
+    for (const stop of draft.stops) {
+      const virtual = stop.blockKind === 'virtual';
+      for (const photo of stop.photos) {
+        meta.set(photo.id, {
+          kind: virtual ? 'virtual' : 'photo',
+          ...(virtual ? { virtualType: stop.virtualType } : {}),
+          multi: stop.photos.length > 1,
+        });
+      }
+      if (virtual) {
+        meta.set(`virtual:${stop.id}`, { kind: 'virtual', virtualType: stop.virtualType });
+      }
+    }
+    return meta;
+  }, [draft]);
+
   const handleGenerate = useCallback(() => setMode('play'), []);
   const handleBackToEdit = useCallback(() => setMode('edit'), []);
 
@@ -521,7 +526,14 @@ function ThemeLightApp(): JSX.Element {
   }
 
   if (mode === 'play' && journey && journey.track.length > 0) {
-    return <PlayStage journey={journey} onBack={handleBackToEdit} onExported={handleExported} />;
+    return (
+      <PlayStage
+        journey={journey}
+        onBack={handleBackToEdit}
+        onExported={handleExported}
+        capsuleMeta={playCapsuleMeta}
+      />
+    );
   }
 
   if (mode === 'done') {
@@ -570,19 +582,13 @@ function ThemeLightApp(): JSX.Element {
         ? '正在读取照片…'
         : (identityNote ?? undefined);
 
-  const pendingPhotos = trayPhotos(draft).filter((photo) => !photo.placed).length;
 
-  /** 打开一层浮层（抽屉）。同层重复点不会叠两个。 */
-  const openLayer = (next: 'list' | 'photo-tray'): void => {
-    setNav((state) => pushFrame(state, next));
-  };
   const closeTop = (): void => {
     setNav((state) => popFrame(state).nav);
   };
   /** 关指定层：两个抽屉可同时开着，点哪个的 × 就关哪个。 */
   const closeLayer = (target: 'list' | 'photo-tray'): void => {
     setNav((state) => dropLayer(state, target));
-    if (target === 'photo-tray') setPendingPlaceAt(null);
   };
 
   /** 同时开两层时收窄，否则窄屏上互相盖住（同深色版的理由）。 */
@@ -599,8 +605,7 @@ function ThemeLightApp(): JSX.Element {
       closeTop();
       return;
     }
-    setPlacingPhotoId(null);
-    handleClose();
+        handleClose();
   };
 
   const sourceGroups: SourceGroup[] = [
@@ -661,8 +666,7 @@ function ThemeLightApp(): JSX.Element {
       if (!next) return;
       setHistory(createHistory(next));
       setNav(createNav());
-      setPlacingPhotoId(null);
-      setSourceName(demoSummaries().find((trip) => trip.id === id.slice(4))?.title ?? '演示案例');
+            setSourceName(demoSummaries().find((trip) => trip.id === id.slice(4))?.title ?? '演示案例');
     }
   };
 
@@ -686,8 +690,6 @@ function ThemeLightApp(): JSX.Element {
         // 块的位置变了 = 这块里每张照片的位置也变了；只有主库照片会真的发出去
         for (const photo of stop?.photos ?? []) announceCoordinate(photo.id, lat, lng);
       }}
-      locatePhotoId={locatePhotoId}
-      onLocateHandled={() => setLocatePhotoId(null)}
       mapFactory={createTilesEditorMap}
       toast={toastText}
       onClear={handleClear}
@@ -698,9 +700,6 @@ function ThemeLightApp(): JSX.Element {
       canRedo={canRedo(history)}
       onBack={handleBack}
       backLabel={navCanBack(nav) ? '← 返回' : '← 退出'}
-      onOpenPhotoTray={() => openLayer('photo-tray')}
-      pendingPhotoCount={pendingPhotos}
-      highlightedPhotoId={nav.selectedPhotoId}
       topSlot={
         <SourcePicker
           currentLabel={sourceName ?? (embedded ? '主应用轨迹演示' : '选择行程 / 演示 / 新建')}
@@ -736,43 +735,6 @@ function ThemeLightApp(): JSX.Element {
                 onAddPhotos={() => void handleAddPhotos()}
                 scopeChoice={draft.viewScopeOverride ?? 'auto'}
                 onScopeChoiceChange={handleScopeChoice}
-              />
-            </FloatingDrawer>
-          )}
-          {nav.stack.some((frame) => frame.layer === 'photo-tray') && (
-            <FloatingDrawer
-              side="left"
-              title="照片"
-              onClose={() => closeLayer('photo-tray')}
-              width={320}
-              testId="photo-tray-drawer"
-            >
-              <PhotoTray
-                draft={draft}
-                onCommand={draftActions.trayCommand}
-                selectedPhotoId={nav.selectedPhotoId}
-                placingPhotoId={placingPhotoId}
-                highlightIds={justImported}
-                pickAtActive={pendingPlaceAt !== null}
-                onPickAt={(photoId) => {
-                  if (pendingPlaceAt) {
-                    setHistory((state) =>
-                      commit(
-                        state,
-                        setPhotoLocation(state.present, photoId, pendingPlaceAt.lat, pendingPlaceAt.lng),
-                      ),
-                    );
-                    announceCoordinate(photoId, pendingPlaceAt.lat, pendingPlaceAt.lng);
-                    setNav((state) => setSelectedPhoto(state, photoId));
-                  }
-                  setPendingPlaceAt(null);
-                }}
-                onSelect={(photoId) => setNav((state) => setSelectedPhoto(state, photoId))}
-                onLocate={(photoId) => {
-                  setPendingPlaceAt(null);
-                  setLocatePhotoId(photoId);
-                }}
-                onAddPhotos={() => void handleAddPhotos()}
               />
             </FloatingDrawer>
           )}

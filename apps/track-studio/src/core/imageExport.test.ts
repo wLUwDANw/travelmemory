@@ -71,6 +71,21 @@ class MockCtx {
   arc(): void {
     this.calls.push('arc');
   }
+  arcTo(): void {
+    this.calls.push('arcTo');
+  }
+  closePath(): void {
+    this.calls.push('closePath');
+  }
+  clip(): void {
+    this.calls.push('clip');
+  }
+  translate(): void {
+    this.calls.push('translate');
+  }
+  scale(): void {
+    this.calls.push('scale');
+  }
   fill(): void {
     this.calls.push('fill');
   }
@@ -162,19 +177,28 @@ describe('renderJourneyImage —— 图层顺序', () => {
     renderJourneyImage(plan, ctx as unknown as CanvasRenderingContext2D, { images });
 
     expect(ctx.calls.filter((call) => call === 'drawImage')).toHaveLength(plan.thumbs.length);
-    expect(ctx.calls.filter((call) => call === 'lineTo')).toHaveLength(plan.lines.length);
+    // 胶囊路径也用 lineTo，所以这里只能断言"至少每条连线都画了"
+    expect(ctx.calls.filter((call) => call === 'lineTo').length).toBeGreaterThanOrEqual(
+      plan.lines.length,
+    );
+    // 每枚胶囊都有圆角（arcTo）—— 这是"不再是裸贴照片"的结构证据
+    expect(ctx.calls.filter((call) => call === 'arcTo').length).toBeGreaterThanOrEqual(
+      plan.thumbs.length * 4,
+    );
     expect(ctx.calls).toContain('text:我的旅程');
     for (const stop of plan.stops) {
       expect(ctx.calls).toContain(`text:${stop.label}`);
     }
   });
 
-  it('没有图片时跳过缩略图，不画白框', () => {
+  it('没有解码好的图片时画占位胶囊，不 drawImage、也不画白框', () => {
     const plan = planJourneyImage(draft())!;
     const ctx = new MockCtx();
     renderJourneyImage(plan, ctx as unknown as CanvasRenderingContext2D, {});
+    // 重构版 3.0：胶囊外壳照画（用户看得出"这里有一张照片"），只是没有图
     expect(ctx.calls).not.toContain('drawImage');
     expect(ctx.calls).not.toContain('strokeRect');
+    expect(ctx.calls).toContain('arcTo');
   });
 
   it('虚线样式被真正应用到 ctx（flight 有 dash，drive 为空）', () => {
@@ -220,6 +244,9 @@ class LabelCtx {
   drawImage(): void {}
   strokeRect(): void {}
   arc(): void {}
+  arcTo(): void {}
+  closePath(): void {}
+  clip(): void {}
   fill(): void {}
   translate(): void {}
   scale(): void {}
@@ -286,5 +313,22 @@ describe('效果图不裁切（阶段 22 重构版 2.0）', () => {
     expect(plan.stops[1].virtualType).toBe('home');
     // 虚拟点没有照片 → 不产生缩略图
     expect(plan.thumbs).toHaveLength(1);
+  });
+});
+
+describe('胶囊不越界（重构版 3.0 §4.2）', () => {
+  it('每个照片胶囊（含尾巴）都在画布内', () => {
+    const draft = draftFromSystemPhotos([
+      photo({ id: 'n', name: '北.jpg', takenAt: '2026-04-18T01:00:00.000Z', lat: 49.9, lng: 120 }),
+      photo({ id: 's', name: '南.jpg', takenAt: '2026-04-18T05:00:00.000Z', lat: 20.1, lng: 120 }),
+    ]);
+    const plan = planJourneyImage(draft)!;
+    for (const thumb of plan.thumbs) {
+      expect(thumb.x).toBeGreaterThanOrEqual(0);
+      expect(thumb.x + thumb.w).toBeLessThanOrEqual(EXPORT_WIDTH);
+      expect(thumb.y).toBeGreaterThanOrEqual(0);
+      // 尾巴也算进可见范围
+      expect(thumb.y + thumb.h + 8).toBeLessThanOrEqual(EXPORT_HEIGHT);
+    }
   });
 });

@@ -31,13 +31,13 @@ import {
 
 import {
   addStopAt,
-  appendPhotos,
   moveStopToIndex,
   normalize,
   removeStop,
   renameStop,
   setPhotoLocation,
   setTransport,
+  toEditablePhoto,
   stopCoordinate,
   type BlockKind,
   type EditableJourney,
@@ -333,34 +333,104 @@ export function setBlockLocation(
   });
 }
 
-/** 把照片挂到某一块（照片优先落进它所属的块）。 */
+/**
+ * 把照片挂到**某一块**（块内「加照片」）。
+ *
+ * ## 这里曾经吞掉虚拟点（重构版 3.0 修的 bug）
+ *
+ * 旧实现最后有一句
+ * `stops.filter((stop) => stop.photos.length > 0 || stop.id === stopId)` ——
+ * 本意是"清掉 appendPhotos 顺手建出来的空站"，实际把**所有没有照片的站**都删了：
+ * 虚拟点 `photos` 恒为 0，空地点块也是 0。于是「地点A — 虚拟V — 地点B」里
+ * 给 B 加一张照片，A 和 V 一起消失。删站只能由用户点「删」走 `removeBlock`。
+ *
+ * ## 现在的规则
+ *
+ * - 只移动 `photos` 里出现的那些 id：从各自当前所在的块里摘掉，追加到目标块；
+ * - 每张照片只移动一次（用 Set 去重），目标块里已有的同 id 不再重复追加；
+ * - 目标块不存在 → 原样返回**同一个对象**（调用方据此不压历史）；
+ * - **不删除任何 stop**，也不新建 stop。
+ */
 export function addPhotosToBlock(
   draft: EditableJourney,
   stopId: string,
   photos: readonly SystemPhoto[],
 ): EditableJourney {
-  const added = appendPhotos(draft, photos);
-  const ids = photos.map((photo) => photo.id);
-  if (added === draft) return draft;
-  // `appendPhotos` 按"日期 + 地名"归站；这里把新照片从别的站搬到目标站，
-  // 保证"我在这一块点的 + 照片"真的进了这一块。
-  const stops = added.stops.map((stop) => {
-    if (stop.id === stopId) return stop;
-    const mine = stop.photos.filter((photo) => ids.includes(photo.id));
-    if (mine.length === 0) return stop;
-    return { ...stop, photos: stop.photos.filter((photo) => !ids.includes(photo.id)) };
+  if (photos.length === 0) return draft;
+  if (!draft.stops.some((stop) => stop.id === stopId)) return draft;
+
+  const ids = new Set(photos.map((photo) => photo.id));
+  // 已经在草稿里的照片保留它原有的字段（EXIF、来源、同步去向），不要用 SystemPhoto 覆盖
+  const pool = new Map<string, EditablePhoto>();
+  for (const stop of draft.stops) {
+    for (const photo of stop.photos) {
+      if (ids.has(photo.id)) pool.set(photo.id, photo);
+    }
+  }
+  const incoming: EditablePhoto[] = [];
+  const seen = new Set<string>();
+  for (const photo of photos) {
+    if (seen.has(photo.id)) continue;
+    seen.add(photo.id);
+    incoming.push(pool.get(photo.id) ?? toEditablePhoto(photo));
+  }
+
+  const stops = draft.stops.map((stop) => ({
+    ...stop,
+    photos: stop.photos.filter((photo) => !ids.has(photo.id)),
+  }));
+  const index = stops.findIndex((stop) => stop.id === stopId);
+  const kept = stops[index].photos;
+  stops[index] = {
+    ...stops[index],
+    photos: [...kept, ...incoming.filter((photo) => !kept.some((item) => item.id === photo.id))],
+  };
+  return normalize({ ...draft, stops });
+}
+
+/**
+ * 「加照片」入口：把一批照片做成**一个全新的地点块**，追加到末尾。
+ *
+ * 与 `appendPhotos` 的区别：后者按"同一天 + 同名"往已有块里塞（文字版时代的规则），
+ * 块模式下那会导致"我明明新加了一批，它却并进了昨天的站"。这里一律新建。
+ */
+export function appendPhotoBlocks(
+  draft: EditableJourney,
+  photos: readonly SystemPhoto[],
+): { draft: EditableJourney; stopIds: string[] } {
+  if (photos.length === 0) return { draft, stopIds: [] };
+
+  const existing = new Set<string>();
+  for (const stop of draft.stops) for (const photo of stop.photos) existing.add(photo.id);
+  const fresh = photos.filter((photo) => !existing.has(photo.id));
+  if (fresh.length === 0) return { draft, stopIds: [] };
+
+  const sorted = [...fresh].sort((a, b) => {
+    const am = Date.parse(a.takenAt ?? '');
+    const bm = Date.parse(b.takenAt ?? '');
+    const av = Number.isFinite(am) ? am : Number.POSITIVE_INFINITY;
+    const bv = Number.isFinite(bm) ? bm : Number.POSITIVE_INFINITY;
+    return av - bv;
   });
-  const target = stops.find((stop) => stop.id === stopId);
-  if (!target) return added;
-  const moved = ids
-    .map((id) => added.stops.flatMap((stop) => stop.photos).find((photo) => photo.id === id))
-    .filter((photo): photo is EditablePhoto => Boolean(photo));
-  const withPhotos = stops.map((stop) =>
-    stop.id === stopId
-      ? { ...stop, photos: [...stop.photos, ...moved.filter((photo) => !stop.photos.some((item) => item.id === photo.id))] }
-      : stop,
-  );
-  return normalize({ ...added, stops: withPhotos.filter((stop) => stop.photos.length > 0 || stop.id === stopId) });
+  const iso = sorted[0]?.takenAt ?? '';
+  const date = /^\d{4}-\d{2}-\d{2}/.test(iso) ? iso.slice(0, 10) : new Date().toISOString().slice(0, 10);
+
+  const last = draft.stops[draft.stops.length - 1];
+  const id = `p${Date.now().toString(36)}${draft.stops.length}`;
+  // "追加到末尾"必须连**日期**一起保证：normalize 按 (date, order) 排序，
+  // 照片拍得比现有行程早时，只 push 到数组末尾会被排回前面去。
+  const lastDate = last?.date ?? '';
+  const placedDate = date > lastDate ? date : lastDate || date;
+  const created: EditableStop = {
+    id,
+    name: `第 ${draft.stops.length + 1} 个地点`,
+    date: placedDate,
+    order: placedDate === lastDate ? (last?.order ?? 0) + 1 : 0,
+    photos: sorted.map(toEditablePhoto),
+    transportToNext: last ? (last.transportToNext ?? DEFAULT_TRANSPORT) : DEFAULT_TRANSPORT,
+    blockKind: 'place',
+  };
+  return { draft: normalize({ ...draft, stops: [...draft.stops, created] }), stopIds: [id] };
 }
 
 /** 给某一块设封面（组里显示哪张）。 */
