@@ -42,6 +42,26 @@ export interface StillPreviewProps {
   drawOutline?: RenderHooks['drawOutline'];
 }
 
+/**
+ * 热点锚点：按**实际渲染出的 canvas 矩形**换算，不用容器的百分比。
+ *
+ * 为什么不能用百分比：画布是 `contain` 居中的，窄窗口下左右会有留白，
+ * 百分比定位会把热点整体推到留白里（用户点到的是空白，卡片却弹在别处）。
+ */
+export function hotspotPoint(
+  plan: { width: number; height: number },
+  stop: { x: number; y: number },
+  canvasRect: { left: number; top: number; width: number; height: number },
+  wrapRect: { left: number; top: number },
+): { left: number; top: number } {
+  const scale = Math.min(canvasRect.width / plan.width, canvasRect.height / plan.height);
+  const drawnW = plan.width * scale;
+  const drawnH = plan.height * scale;
+  const offsetX = canvasRect.left - wrapRect.left + (canvasRect.width - drawnW) / 2;
+  const offsetY = canvasRect.top - wrapRect.top + (canvasRect.height - drawnH) / 2;
+  return { left: offsetX + stop.x * scale, top: offsetY + stop.y * scale };
+}
+
 export function StillPreview({
   open,
   draft,
@@ -50,6 +70,14 @@ export function StillPreview({
   drawOutline,
 }: StillPreviewProps): JSX.Element | null {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  /** 画布相对容器的实际矩形（contain 之后可能小于容器）。 */
+  const [canvasBox, setCanvasBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const hover = useHoverInspect();
@@ -108,6 +136,22 @@ export function StillPreview({
     };
   }, [open, plan, drawOutline]);
 
+  /* 画布矩形：窗口变化 / 打开时重算一次，热点靠它定位 */
+  useEffect(() => {
+    if (!open) return;
+    const update = (): void => {
+      const canvas = canvasRef.current;
+      const wrap = wrapRef.current;
+      if (!canvas || !wrap) return;
+      const c = canvas.getBoundingClientRect();
+      const w = wrap.getBoundingClientRect();
+      setCanvasBox({ left: c.left - w.left, top: c.top - w.top, width: c.width, height: c.height });
+    };
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [open, plan]);
+
   const handleSave = useCallback((): void => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -152,7 +196,7 @@ export function StillPreview({
           </button>
         </header>
 
-        <div className="still-canvas-wrap" onPointerLeave={hover.hide}>
+        <div className="still-canvas-wrap" ref={wrapRef} onPointerLeave={hover.hide}>
           <canvas
             ref={canvasRef}
             className="still-canvas"
@@ -160,10 +204,11 @@ export function StillPreview({
             aria-label="旅程效果图"
           />
           {/* 热点：按百分比定位，缩放/换屏都不会偏 */}
-          {plan.stops.map((stop) => {
+          {canvasBox && plan.stops.map((stop) => {
             const full = draft.stops.find((item) => item.id === stop.id);
             if (!full) return null;
             const card: InspectCard = inspectStop(full);
+            const at = hotspotPoint(plan, stop, canvasBox, { left: 0, top: 0 });
             return (
               <button
                 key={stop.id}
@@ -171,10 +216,7 @@ export function StillPreview({
                 className="still-hotspot"
                 data-stop-id={stop.id}
                 aria-label={card.ariaLabel}
-                style={{
-                  left: `${(stop.x / plan.width) * 100}%`,
-                  top: `${(stop.y / plan.height) * 100}%`,
-                }}
+                style={{ left: at.left, top: at.top }}
                 onPointerEnter={(event) => {
                   const rect = event.currentTarget.getBoundingClientRect();
                   hover.show(card, { x: rect.left - 8, y: rect.top - 8 });

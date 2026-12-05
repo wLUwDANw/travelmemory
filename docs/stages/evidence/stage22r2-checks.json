@@ -1,0 +1,31 @@
+{
+  "coordsPicker": {
+    "open": true,
+    "title": "给「赛里木湖」重新选位置",
+    "canvas": {
+      "w": 430,
+      "h": 320
+    },
+    "outline": "ready",
+    "caption": "",
+    "paintedBeyondBackground": true
+  },
+  "home": {
+    "aria": "家：出发或回到的地方",
+    "title": "家：出发或回到的地方",
+    "panelOpen": true
+  },
+  "still": {
+    "open": true,
+    "hotspots": 4,
+    "canvas": {
+      "fits": true,
+      "cw": 1052,
+      "ch": 658,
+      "ww": 1054,
+      "wh": 660
+    }
+  },
+  "cameraModes": true,
+  "capturedAt": "2026-12-05T00:40:29.057Z"
+}

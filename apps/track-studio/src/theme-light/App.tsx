@@ -68,15 +68,18 @@ import {
   createHistory,
   historyIntent,
   redo,
-  replace,
   undo,
   type HistoryState,
 } from '../core/editorHistory';
 import { BlockEditor } from '../blocks/BlockEditor';
 import { StillPreview } from '../blocks/StillPreview';
 import { addPhotosToBlock } from '../blocks/model';
-import { exportJourneyPng } from '../core/imageExport';
-import type { FitSignal } from '../editor/canvasGeometry';
+import { exportJourneyPng, type RenderHooks } from '../core/imageExport';
+import {
+  loadProvinces,
+  renderChinaOutline,
+  type ProvinceCollection,
+} from '../map/chinaOutline';
 import { createTilesEditorMap } from '../online/tilesMap';
 import { ListEditor } from '../editor/ListEditor';
 import { PhotoTray, trayPhotos } from '../editor/PhotoTray';
@@ -114,7 +117,18 @@ const JOURNEY_TITLE = '我的旅程';
  * 所以这里留空 —— 效果图只有底色 + 轨迹 + 缩略图。**不是"忘了接"**，
  * 写在这里是为了让下一个人一眼看到这个缺口在哪。
  */
-const drawOutline = undefined;
+/** 省界缓存：一次加载，失败就永远走"只有底色"的降级路径（不重试、不挡路）。 */
+let outlineCache: ProvinceCollection | null = null;
+let outlinePromise: Promise<ProvinceCollection | null> | null = null;
+
+function ensureOutline(): Promise<ProvinceCollection | null> {
+  if (outlineCache) return Promise.resolve(outlineCache);
+  outlinePromise ??= loadProvinces().then((collection) => {
+    outlineCache = collection;
+    return collection;
+  });
+  return outlinePromise;
+}
 
 /**
  * 浅色（嵌入版）界面主体。
@@ -143,15 +157,6 @@ function ThemeLightApp(): JSX.Element {
   const [placingPhotoId, setPlacingPhotoId] = useState<string | null>(null);
   /** 右键"在此处补坐标"记下的落点（等用户在托盘里挑一张）。 */
   const [pendingPlaceAt, setPendingPlaceAt] = useState<{ lat: number; lng: number } | null>(null);
-  /**
-   * 显式 fit 信号（阶段 22.3）：只有这里加一，画布才会把视野装进站点。
-   * 晚到的照片（`init` / `trip-photos`）由宿主流程显式加一，
-   * 不再靠"草稿变了就 fit"的被动监听。
-   */
-  const [fitSignal, setFitSignal] = useState<FitSignal>({ seq: 0, reason: 'initial-mount' });
-  const requestFit = useCallback((reason: FitSignal['reason']) => {
-    setFitSignal((prev) => ({ seq: prev.seq + 1, reason }));
-  }, []);
   /** 一行临时提示。 */
   const [toastText, setToastText] = useState<string | null>(null);
   /** 效果图预览（阶段 22 重构版）。 */
@@ -201,11 +206,6 @@ function ThemeLightApp(): JSX.Element {
   /** 一次编辑：压进撤销栈。所有入口（列表、画布、补坐标、加照片）都走它。 */
   const applyDraft = useCallback((next: EditableJourney) => {
     setHistory((state) => commit(state, next));
-  }, []);
-
-  /** 拖动中：只改现状，不压历史（否则拖一次要撤几百下）。 */
-  const previewDraft = useCallback((next: EditableJourney) => {
-    setHistory((state) => replace(state, next));
   }, []);
 
   /** 草稿级动作：与独立版共用同一个 hook（清空 / 合并 / 组封面 / 移除）。 */
@@ -275,7 +275,6 @@ function ThemeLightApp(): JSX.Element {
         setHistory(createHistory(draftFromSystemPhotos(incoming, { title: JOURNEY_TITLE })));
         setInitReceived(true);
         // 主应用的照片到了：把视野装进这些点（用户要求"窗口正好把轨迹罩住"）
-        requestFit('source-selected');
 
         // §10.2：优先用主应用注入的身份；没有/invalid 时退回临时身份并说明。
         // 身份本身没有界面了（导出签名在深色版），但注入必须做 —— `loadIdentity`
@@ -304,7 +303,6 @@ function ThemeLightApp(): JSX.Element {
         setJustImported([]);
         setNav(createNav());
         setPlacingPhotoId(null);
-        requestFit('source-selected');
       },
       onPhotosUpdate: (next) => {
         libraryPhotosRef.current = next;
@@ -370,8 +368,7 @@ function ThemeLightApp(): JSX.Element {
     setToastText(`已导入 ${picked.length} 张照片，已在照片托盘中显示`);
     // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
     setNav((state) => pushFrame(state, 'photo-tray'));
-    requestFit('import-with-coords');
-  }, [requestFit]);
+  }, []);
 
   const handlePickFiles = useCallback(async (targetStopId?: string | null): Promise<void> => {
     setError(null);
@@ -437,38 +434,43 @@ function ThemeLightApp(): JSX.Element {
    * 与预览共用 `exportJourneyPng` 的同一份指令表 —— 预览好看、导出变形这种事
    * 只可能发生在"两条绘制路径"的实现里。
    */
+  /** 效果图的省界钩子：与 `exportJourneyPng` 共用一份集合。 */
+  const outlineHook = useMemo<RenderHooks['drawOutline']>(() => {
+    const collection = outlineCache;
+    if (!collection) return undefined;
+    return (ctx, projection) =>
+      renderChinaOutline(ctx, projection, collection, {
+        color: 'rgba(148,163,184,0.42)',
+        lineWidth: 1,
+        frame: 'wgs84',
+      });
+  }, [outlineCache]);
+
+  /** 省界异步到达后触发一次重渲染（效果图预览才拿得到钩子）。 */
+  const [, setOutlineReady] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void ensureOutline().then(() => {
+      if (alive) setOutlineReady(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const handleExportStill = useCallback(async (): Promise<void> => {
-    const result = await exportJourneyPng(draft, { drawOutline });
+    const result = await exportJourneyPng(draft, { drawOutline: outlineHook });
     if (!result) {
       setError('还没有带坐标的地点，先选点再生成效果图。');
       return;
     }
     downloadBlob(result.blob, result.filename);
-  }, [draft, drawOutline]);
+  }, [draft, outlineHook]);
 
   /* ── 页面流转 ─────────────────────────────────────────────── */
 
   const handleGenerate = useCallback(() => setMode('play'), []);
   const handleBackToEdit = useCallback(() => setMode('edit'), []);
-
-  /** 点地图给某张照片定位置（补坐标内联化）。 */
-  const handlePlacePhoto = useCallback(
-    (lat: number, lng: number) => {
-      setHistory((state) =>
-        placingPhotoId
-          ? commit(state, setPhotoLocation(state.present, placingPhotoId, lat, lng))
-          : state,
-      );
-      if (placingPhotoId) {
-        setNav((state) => setSelectedPhoto(state, placingPhotoId));
-        // 回传主应用：不这样做的话，用户在小应用里点完坐标、回主应用一看还是老的。
-        // 阶段 22.3：回传与否由照片来源决定（本机/演示不发请求）。
-        announceCoordinate(placingPhotoId, lat, lng);
-      }
-      setPlacingPhotoId(null);
-    },
-    [placingPhotoId, announceCoordinate],
-  );
 
   const handleExported = useCallback((blob: Blob) => {
     setVideoBlob(blob);
@@ -661,16 +663,12 @@ function ThemeLightApp(): JSX.Element {
       setNav(createNav());
       setPlacingPhotoId(null);
       setSourceName(demoSummaries().find((trip) => trip.id === id.slice(4))?.title ?? '演示案例');
-      requestFit('source-selected');
     }
   };
 
   const shared = {
     draft,
-    skippedCount,
     notice,
-    scopeChoice: draft.viewScopeOverride ?? ('auto' as const),
-    onScopeChoiceChange: handleScopeChoice,
   };
 
   return (
@@ -691,43 +689,19 @@ function ThemeLightApp(): JSX.Element {
       locatePhotoId={locatePhotoId}
       onLocateHandled={() => setLocatePhotoId(null)}
       mapFactory={createTilesEditorMap}
-      fitSignal={fitSignal}
       toast={toastText}
-      textDrafts={nav.textDrafts}
-      onTextDraftChange={(key, value) => setNav((state) => setTextDraft(state, key, value))}
-      onPlacePhotoAt={(photoId, lat, lng) => {
-        setHistory((state) => commit(state, setPhotoLocation(state.present, photoId, lat, lng)));
-        announceCoordinate(photoId, lat, lng);
-      }}
-      onPickPhotoAt={(lat, lng) => {
-        setPendingPlaceAt({ lat, lng });
-        openLayer('photo-tray');
-      }}
-      onPhotoMoved={(photoId, lat, lng) => announceCoordinate(photoId, lat, lng)}
       onClear={handleClear}
-      onSetClusterCover={draftActions.setCover}
-      onPreview={previewDraft}
       onCommit={applyDraft}
       onUndo={handleUndo}
       onRedo={handleRedo}
       canUndo={canUndo(history)}
       canRedo={canRedo(history)}
-      onOpenList={() => openLayer('list')}
-      onPlay={handleGenerate}
       onBack={handleBack}
       backLabel={navCanBack(nav) ? '← 返回' : '← 退出'}
       onOpenPhotoTray={() => openLayer('photo-tray')}
       pendingPhotoCount={pendingPhotos}
       highlightedPhotoId={nav.selectedPhotoId}
-      placingPhotoId={placingPhotoId}
-      onPlacePhoto={handlePlacePhoto}
-      onCancelPlacing={() => setPlacingPhotoId(null)}
-      onLocatePhoto={(photoId) => {
-        setPendingPlaceAt(null);
-        setPlacingPhotoId(photoId);
-      }}
-      onFitAll={() => requestFit('fit-all')}
-      sourceSlot={
+      topSlot={
         <SourcePicker
           currentLabel={sourceName ?? (embedded ? '主应用轨迹演示' : '选择行程 / 演示 / 新建')}
           groups={sourceGroups}
@@ -760,7 +734,7 @@ function ThemeLightApp(): JSX.Element {
                 onBack={closeTop}
                 skippedCount={skippedCount}
                 onAddPhotos={() => void handleAddPhotos()}
-                scopeChoice={shared.scopeChoice}
+                scopeChoice={draft.viewScopeOverride ?? 'auto'}
                 onScopeChoiceChange={handleScopeChoice}
               />
             </FloatingDrawer>
@@ -808,7 +782,7 @@ function ThemeLightApp(): JSX.Element {
     <StillPreview
       open={stillOpen}
       draft={draft}
-      drawOutline={drawOutline}
+      drawOutline={outlineHook}
       onClose={() => setStillOpen(false)}
       onSave={(blob) => {
         downloadBlob(blob, 'journey-guide.png');

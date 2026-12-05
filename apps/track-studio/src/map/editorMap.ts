@@ -108,6 +108,7 @@ export const gridMapFactory: MapFactory = (host, options) =>
     palette: options.palette,
     ...(options.outline !== undefined ? { outline: options.outline } : {}),
     ...(options.onViewChange ? { onViewChange: options.onViewChange } : {}),
+    ...(options.onOutlineChange ? { onOutlineChange: options.onOutlineChange } : {}),
   });
 
 /** 便于调用方断言"我拿到的是不是格网"。 */

@@ -318,6 +318,10 @@ export function createGridMap(container: HTMLElement, options: GridMapOptions): 
 
     if (outlineReady && provinces) {
       paintOutline(proj, dpr);
+      // 省界之上再叠一层经纬网（阶段 22 重构版 2.0）：
+      // 只画省界时，视野落在某个省内就是**一整片纯色**，用户看不出自己在哪、
+      // 也不知道这层能点。格网是"有参照"的最低保证，且它不抢省界的辨识度。
+      if (options.paintGrid) paintGrid(proj);
     } else if (options.paintGrid) {
       paintGrid(proj);
     }

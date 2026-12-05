@@ -56,6 +56,13 @@ export type MapFactory = (
     outline?: boolean;
     onViewChange?: (view: MapView) => void;
     onProviderChange?: (tiles: boolean) => void;
+    /**
+     * 轮廓是否已就绪（省界加载完 / 明确关闭）。
+     *
+     * 小窗用它给容器打 `data-outline="ready|grid"`：用户看不出"轮廓还没到"
+     * 和"这里本来就没有轮廓"的区别，证据也靠这个属性断言。
+     */
+    onOutlineChange?: (ready: boolean) => void;
   },
 ) => EditorMapController;
 

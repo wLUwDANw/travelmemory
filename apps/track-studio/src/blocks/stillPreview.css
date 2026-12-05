@@ -54,10 +54,17 @@
   color: var(--ed-muted);
 }
 
-/* 画布按比例缩放：宽度铺满、高度自适应，永远不出滚动条 */
+/* 画布按比例 contain：整张图必须完整可见，不许被裁（用户报的"下边被砍掉"）。
+ *
+ * 关键是 `max-height: 100%` + `object-fit: contain`：`width:100%; height:auto`
+ * 在竖屏窄窗口里会把画布拉到比面板还高，`overflow:hidden` 一裁就切掉下半张。 */
 .still-canvas-wrap {
   position: relative;
+  flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
   border: 1px solid var(--ed-line);
   border-radius: 12px;
@@ -66,8 +73,11 @@
 
 .still-canvas {
   display: block;
-  width: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
   height: auto;
+  object-fit: contain;
 }
 
 /* 热点：透明圆，命中半径 28px（手指也够得着） */

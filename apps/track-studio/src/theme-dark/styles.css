@@ -1255,3 +1255,22 @@
 .theme-dark .landing-privacy p:last-child {
   margin-bottom: 0;
 }
+
+/* ── 相机模式切换（阶段 22 重构版 2.0） ────────────────────────────
+ *
+ * 放在右下、时间轴之上：与「导出视频」同一视觉带，但**不压**时间轴。
+ * 上一版没有样式，元素落在 (0,0) 被返回按钮盖住 —— 用户根本看不见它。
+ */
+.camera-modes {
+  /* 右上角、导出按钮下方：那儿既没有 HUD 也没有时间轴，不会互相压 */
+  position: absolute;
+  right: 16px;
+  top: 56px;
+  z-index: 6;
+  display: flex;
+  gap: 6px;
+}
+
+.camera-modes .btn {
+  min-width: 52px;
+}

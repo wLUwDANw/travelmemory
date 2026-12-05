@@ -197,3 +197,94 @@ describe('exportJourneyPng —— 环境不支持时安全降级', () => {
     await expect(exportJourneyPng(empty)).resolves.toBeNull();
   });
 });
+
+/* ── 阶段 22 重构版 2.0：不裁切 + 虚拟点图标 ─────────────────── */
+
+/** 只记录"文字画在哪个 y"，用来断言标签基线没被切掉。 */
+class LabelCtx {
+  calls: string[] = [];
+  textAlign = '';
+  textBaseline = '';
+  fillStyle: string | number = '';
+  font = '';
+  strokeStyle: string | number = '';
+  lineWidth = 1;
+  save(): void {}
+  restore(): void {}
+  fillRect(): void {}
+  beginPath(): void {}
+  moveTo(): void {}
+  lineTo(): void {}
+  stroke(): void {}
+  setLineDash(): void {}
+  drawImage(): void {}
+  strokeRect(): void {}
+  arc(): void {}
+  fill(): void {}
+  translate(): void {}
+  scale(): void {}
+  fillText(text: string, _x: number, y: number): void {
+    this.calls.push(`${text}@${Math.round(y)}`);
+  }
+}
+
+describe('效果图不裁切（阶段 22 重构版 2.0）', () => {
+  it('缩略图上下都夹进画布：贴着底边的站也不会把缩略图推出画外', () => {
+    // 站点纬度跨度极大 → 最南那站在画布最底部
+    const draft = draftFromSystemPhotos([
+      photo({ id: 'n', name: '北.jpg', takenAt: '2026-04-18T01:00:00.000Z', lat: 49.9, lng: 120 }),
+      photo({ id: 's', name: '南.jpg', takenAt: '2026-04-18T05:00:00.000Z', lat: 20.1, lng: 120 }),
+    ]);
+    const plan = planJourneyImage(draft)!;
+    for (const thumb of plan.thumbs) {
+      expect(thumb.y).toBeGreaterThanOrEqual(0);
+      expect(thumb.y + thumb.h).toBeLessThanOrEqual(EXPORT_HEIGHT);
+    }
+  });
+
+  it('站名标签的基线一律 ≤ 画布高度 - 8', () => {
+    const draft = draftFromSystemPhotos([
+      photo({ id: 'n', name: '北.jpg', takenAt: '2026-04-18T01:00:00.000Z', lat: 49.9, lng: 120 }),
+      photo({ id: 's', name: '南.jpg', takenAt: '2026-04-18T05:00:00.000Z', lat: 20.1, lng: 120 }),
+    ]);
+    const plan = planJourneyImage(draft)!;
+    const ctx = new LabelCtx();
+    renderJourneyImage(plan, ctx as unknown as CanvasRenderingContext2D, {});
+    // 站名标签是最后画的那批（标题/副标题在前），逐个检查 y
+    for (const call of ctx.calls) {
+      const at = Number(call.split('@')[1]);
+      if (!Number.isFinite(at)) continue;
+      expect(at).toBeLessThanOrEqual(EXPORT_HEIGHT - 8);
+      expect(at).toBeGreaterThan(0);
+    }
+  });
+
+  it('虚拟点在计划里带 kind=virtual 与图标 key，照片地点是 place', () => {
+    const draft = draftFromSystemPhotos([
+      photo({ id: 'p', name: '甲.jpg', takenAt: '2026-04-18T01:00:00.000Z', lat: 44.6, lng: 81 }),
+    ]);
+    const withVirtual = {
+      ...draft,
+      stops: [
+        ...draft.stops,
+        {
+          id: 'v1',
+          name: '家',
+          date: '2026-04-19',
+          order: 0,
+          blockKind: 'virtual' as const,
+          virtualType: 'home' as const,
+          photos: [],
+          transportToNext: 'drive' as const,
+          manualLat: 44.4,
+          manualLng: 81.2,
+        },
+      ],
+    };
+    const plan = planJourneyImage(withVirtual)!;
+    expect(plan.stops.map((stop) => stop.kind)).toEqual(['place', 'virtual']);
+    expect(plan.stops[1].virtualType).toBe('home');
+    // 虚拟点没有照片 → 不产生缩略图
+    expect(plan.thumbs).toHaveLength(1);
+  });
+});

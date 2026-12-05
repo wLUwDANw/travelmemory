@@ -38,6 +38,13 @@ export interface VirtualIconDef {
  */
 export const VIRTUAL_ICONS: readonly VirtualIconDef[] = [
   {
+    key: 'home',
+    label: '家',
+    hint: '家：出发或回到的地方',
+    paths: ['M4 11 12 4l8 7', 'M6 10v10h12V10', 'M10 20v-5h4v5'],
+    strokePaths: ['M4 11 12 4l8 7', 'M6 10v10h12V10', 'M10 20v-5h4v5'],
+  },
+  {
     key: 'fuel',
     label: '加油',
     hint: '加油站：这一段是补油的地方',
@@ -104,4 +111,15 @@ export function virtualHint(key: string | undefined): string {
 /** 读屏用的名字（"住宿"）。 */
 export function virtualLabel(key: string | undefined): string {
   return virtualIcon(key).label;
+}
+
+/**
+ * 读屏用的完整描述。
+ *
+ * `hint` 本身已经以标签开头（"住宿：今晚过夜的地点"），所以**不要再拼一次**：
+ * 上一版把两者直接连起来，读屏念出来是"家：家：出发或回到的地方"。
+ */
+export function virtualAria(key: string | undefined): string {
+  const icon = virtualIcon(key);
+  return icon.hint.startsWith(icon.label) ? icon.hint : `${icon.label}：${icon.hint}`;
 }

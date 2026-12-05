@@ -59,6 +59,39 @@
   color: var(--ed-muted);
 }
 
+/* 地图窗口 + 缩放按钮：地图容器保持原尺寸，按钮浮在右下角 */
+.coords-map-box {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.coords-zoom {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.coords-zoom-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--ed-fg);
+  background: var(--ed-marker-bg);
+  border: 1px solid var(--ed-line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.coords-zoom-btn:hover {
+  border-color: var(--ed-accent);
+}
+
 /* 地图窗口：固定比例，保证"看得到一片区域"而不是一条缝 */
 .coords-map {
   position: relative;

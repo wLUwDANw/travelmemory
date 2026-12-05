@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { VIRTUAL_ICONS, virtualHint, virtualIcon, virtualLabel } from './icons';
+import { VIRTUAL_ICONS, virtualAria, virtualHint, virtualIcon, virtualLabel } from './icons';
 import { formatCoord, formatDistance, inspectPlace, inspectRoute, inspectStop, inspectVirtual } from './inspect';
 import type { EditableStop } from '../core/editorModel';
 
@@ -21,6 +21,14 @@ function stop(over: Partial<EditableStop> = {}): EditableStop {
 }
 
 describe('图标注册表', () => {
+  it('`家` 在注册表里，且三条硬要求齐全', () => {
+    const home = VIRTUAL_ICONS.find((icon) => icon.key === 'home');
+    expect(home).toBeDefined();
+    expect(home!.label).toBe('家');
+    expect(home!.hint).toContain('出发或回到');
+    expect(home!.paths.length).toBeGreaterThan(0);
+  });
+
   it('至少六枚，key 不重复', () => {
     expect(VIRTUAL_ICONS.length).toBeGreaterThanOrEqual(6);
     expect(new Set(VIRTUAL_ICONS.map((icon) => icon.key)).size).toBe(VIRTUAL_ICONS.length);
@@ -34,6 +42,15 @@ describe('图标注册表', () => {
       // 读屏名字与选择器标题是同一个值，不允许分叉
       expect(virtualLabel(icon.key)).toBe(icon.label);
       expect(virtualHint(icon.key)).toBe(icon.hint);
+    }
+  });
+
+  it('读屏描述不重复标签（"家：家：…" 是上一版的 bug）', () => {
+    for (const icon of VIRTUAL_ICONS) {
+      const aria = virtualAria(icon.key);
+      expect(aria.startsWith(`${icon.label}：${icon.label}`)).toBe(false);
+      expect(aria).toContain(icon.label);
+      expect(aria.length).toBeGreaterThan(icon.label.length);
     }
   });
 

@@ -35,8 +35,14 @@ export interface CoordsPickerProps {
 
 /** 没有初始坐标时看全国（与主应用同一口径，各自声明互不依赖）。 */
 const FALLBACK_CENTER = { lng: 104.195, lat: 35.861 };
-const FALLBACK_ZOOM = 4;
-const LOCATED_ZOOM = 12;
+const FALLBACK_ZOOM = 5;
+/**
+ * 有参考点时的缩放（阶段 22 重构版 2.0：12 → 6）。
+ *
+ * 12 级在省内是一整屏纯色（省界在视野之外），用户的原话是
+ * "只有一格一格，没轮廓"。6 级能同时看到地市界与省界，滚轮/±按钮仍可放大到 18。
+ */
+const LOCATED_ZOOM = 6;
 
 export function CoordsPicker({
   open,
@@ -52,6 +58,8 @@ export function CoordsPicker({
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
   const [manual, setManual] = useState('');
+  /** 省界是否已加载（证据与调试用；UI 上不显示）。 */
+  const [outlineReady, setOutlineReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -66,10 +74,13 @@ export function CoordsPicker({
       zoom: initial ? LOCATED_ZOOM : FALLBACK_ZOOM,
       interactive: true,
       palette: 'dark',
-      // 省界数据在小应用里没有（那是主应用的资产）。开着 outline 时
-      // `gridMap` 会去画省界、画不出来就只剩底色 —— 用户看到一块空白。
-      // 小窗要的是"有参照物能点"，所以强制关掉省界，走经纬格网。
-      outline: false,
+      // 轮廓参照（阶段 22 重构版 2.0 修正）：**不再强制关掉省界**。
+      // 上一版把小窗的 outline 关掉，用户看到的就是一块没有参照的方格，
+      // 根本不知道自己点到的是哪儿。`public/geo/china-provinces.json` 在小应用里
+      // 是**自带资产**，不是主应用专属；`gridMap` 在省界到达前先画经纬网，
+      // 到达后自动重绘 —— 两种状态都有参照。
+      outline: true,
+      onOutlineChange: (ready: boolean) => setOutlineReady(ready),
     });
     controllerRef.current = controller;
     // 点一下 = 选点。左键仍然只做"选中"，但这里选中的产物就是坐标本身。
@@ -113,7 +124,44 @@ export function CoordsPicker({
           </button>
         </header>
 
-        <div className="coords-map" ref={hostRef} data-testid="coords-map" />
+        <div className="coords-map-box">
+          <div
+            className="coords-map"
+            ref={hostRef}
+            data-testid="coords-map"
+            data-outline={outlineReady ? 'ready' : 'grid'}
+          />
+          {/* 缩放：用户"不知道自己在哪"时的第一反应是拉远看看。
+              小窗原来只能双击/滚轮，移动端根本没有这两下。 */}
+          <div className="coords-zoom" role="group" aria-label="缩放地图">
+            <button
+              type="button"
+              className="coords-zoom-btn"
+              data-action="coords-zoom-in"
+              aria-label="放大地图"
+              onClick={() => {
+                const controller = controllerRef.current;
+                if (!controller) return;
+                controller.setZoom(Math.min(18, controller.getView().zoom + 1));
+              }}
+            >
+              ＋
+            </button>
+            <button
+              type="button"
+              className="coords-zoom-btn"
+              data-action="coords-zoom-out"
+              aria-label="缩小地图"
+              onClick={() => {
+                const controller = controllerRef.current;
+                if (!controller) return;
+                controller.setZoom(Math.max(3, controller.getView().zoom - 1));
+              }}
+            >
+              －
+            </button>
+          </div>
+        </div>
 
         <div className="coords-manual">
           <label className="coords-label" htmlFor="coords-input">

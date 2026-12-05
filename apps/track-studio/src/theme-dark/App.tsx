@@ -71,14 +71,12 @@ import {
   createHistory,
   historyIntent,
   redo,
-  replace,
   undo,
   type HistoryState,
 } from '../core/editorHistory';
 import { BlockEditor } from '../blocks/BlockEditor';
 import { StillPreview } from '../blocks/StillPreview';
 import { addPhotosToBlock } from '../blocks/model';
-import type { FitSignal } from '../editor/canvasGeometry';
 import { gridMapFactory } from '../map/editorMap';
 import { ListEditor } from '../editor/ListEditor';
 import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
@@ -103,9 +101,9 @@ import { createGridMap, type GridMapController } from '../map/gridMap';
 import { DonePanel } from './ui/DonePanel';
 import { Hud, type HudHandle } from './ui/Hud';
 import { Landing } from './ui/Landing';
-import { PhotoCards, type PhotoCardsHandle } from './ui/PhotoCards';
 import { SetupPanel } from './ui/SetupPanel';
 import { Timeline, type TimelineHandle } from './ui/Timeline';
+import { panoramaView, type CameraMode, type PanoramaView } from '../core/cameraMode';
 import './styles.css';
 
 type Mode = 'landing' | 'setup' | 'edit' | 'play' | 'done';
@@ -173,7 +171,6 @@ function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hudRef = useRef<HudHandle>(null);
   const timelineRef = useRef<TimelineHandle>(null);
-  const cardsRef = useRef<PhotoCardsHandle>(null);
   const resetRef = useRef<() => void>(() => undefined);
   /** 录制时"播到底"的回调（主循环里 resolve 它）。 */
   const exportResolveRef = useRef<(() => void) | null>(null);
@@ -192,6 +189,8 @@ function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element
   const outlineReadyRef = useRef(false);
 
   const [playing, setPlaying] = useState(false);
+  const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
+  const cameraModeRef = useRef<CameraMode>('follow');
   const [speed, setSpeed] = useState(1);
   const [mapReady, setMapReady] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -229,6 +228,18 @@ function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element
     const start = samplePose(journey, 0, pose);
     camera.reset(start.lng, start.lat);
     const startGcj = wgs84ToGcj02(start.lng, start.lat);
+
+    /**
+     * 全景取景：全部点先转 GCJ（投影平面），再交给同一份 `panoramaView`。
+     * 两边舞台共用这个函数，所以"全景"在深浅两版是同一个画面口径。
+     */
+    const panoPoints = journey.photos
+      .filter((item) => item.lat !== null && item.lng !== null)
+      .map((item) => {
+        const gcj = wgs84ToGcj02(item.lng as number, item.lat as number);
+        return { lng: gcj.lng, lat: gcj.lat };
+      });
+    const panorama: PanoramaView | null = panoramaView(panoPoints, renderer.width, renderer.height);
 
     let proj: Projection = analyticProjection(
       startGcj,
@@ -354,10 +365,24 @@ function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element
 
       // W12-1：`q` 先经变速曲线换成弧长，再取样。q=0→0、q=1→totalMeters，单调不减。
       samplePose(journey, qToDistance(clock.q, journey, durations), pose);
-      // 倍速补偿：4x 下屏幕速度翻 4 倍，阻尼滞后会到 ~208px（光点被甩出中心）。
-      camera.follow(pose.lng, pose.lat, step, DEFAULT_TAU / Math.max(1, clock.speed));
-
-      const camGcj = wgs84ToGcj02(camera.lng, camera.lat);
+      let camGcj: { lng: number; lat: number };
+      if (cameraModeRef.current === 'panorama' && panorama) {
+        // 全景：视角锁死，底图与胶囊不动，只有轨迹线与光点在画面上走
+        camGcj = panorama.center;
+        const fitted = analyticProjection(
+          panorama.center,
+          panorama.zoom,
+          renderer.width,
+          renderer.height,
+        );
+        proj.scaleX = fitted.scaleX;
+        proj.scaleY = fitted.scaleY;
+        camera.reset(panorama.center.lng, panorama.center.lat);
+      } else {
+        // 倍速补偿：4x 下屏幕速度翻 4 倍，阻尼滞后会到 ~208px（光点被甩出中心）。
+        camera.follow(pose.lng, pose.lat, step, DEFAULT_TAU / Math.max(1, clock.speed));
+        camGcj = wgs84ToGcj02(camera.lng, camera.lat);
+      }
       const camMx = mercX(camGcj.lng);
       const camMy = mercY(camGcj.lat);
 
@@ -378,13 +403,7 @@ function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element
       const headMX = mercX(headGcj.lng);
       const headMY = mercY(headGcj.lat);
 
-      const cards = cardsRef.current;
-      if (cards) {
-        const headScreenX = proj.ox + (headMX - proj.cx) * proj.scaleX;
-        const headScreenY = proj.oy + (headMY - proj.cy) * proj.scaleY;
-        cards.update(scene, proj, pose.s, !clock.playing, now, headScreenX, headScreenY);
-      }
-
+      // 演示舞台**不再挂照片卡条**（阶段 22 重构版 2.0）：缩略图只在积木编辑区看。
       drawState.proj = proj;
       drawState.progressS = pose.s;
       drawState.nowMs = now;
@@ -392,8 +411,9 @@ function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element
       drawState.fallback = started && !outlineReadyRef.current;
       drawState.headMX = headMX;
       drawState.headMY = headMY;
-      drawState.anchors = cards ? cards.anchors : EMPTY_ANCHORS;
-      drawState.anchorCount = scene.photoCount;
+      // 没有照片卡条了：锚点为空，光点仍按投影画
+      drawState.anchors = EMPTY_ANCHORS;
+      drawState.anchorCount = 0;
       renderer.draw(drawState);
 
       const hud = hudRef.current;
@@ -516,11 +536,27 @@ function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.Element
           不要加 backdrop-filter（全屏重采样会吃掉帧率）。 */}
       <div className="map-scrim" style={{ opacity: mapReady ? 0 : 1 }} />
       <canvas className="play-canvas" ref={canvasRef} />
-      <PhotoCards ref={cardsRef} journey={journey} />
       <Hud ref={hudRef} title={journey.title} subtitle={journey.subtitle} />
       <button type="button" className="back-btn" onClick={onBack}>
         ← 返回
       </button>
+
+      <div className="camera-modes" role="group" aria-label="相机模式">
+        {(['follow', 'panorama'] as const).map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            className={`btn btn-tiny${cameraMode === mode ? ' is-active' : ''}`}
+            data-action={mode === 'follow' ? 'camera-follow' : 'camera-panorama'}
+            onClick={() => {
+              cameraModeRef.current = mode;
+              setCameraMode(mode);
+            }}
+          >
+            {mode === 'follow' ? '跟随' : '全景'}
+          </button>
+        ))}
+      </div>
 
       <button type="button" className="export-btn" disabled={exporting} onClick={handleExport}>
         {exporting ? `录制中 ${Math.round(progress * 100)}%` : '导出视频'}
@@ -599,19 +635,10 @@ function DarkApp(): JSX.Element {
   const [demoTrip, setDemoTrip] = useState<(typeof DEMO_TRIPS)[number] | null>(null);
   /** 当前来源的显示名（null = 还没选）。 */
   const [sourceName, setSourceName] = useState<string | null>(null);
-  /**
-   * 显式 fit 信号（阶段 22.3）：只有这里加一，画布才会把视野装进站点。
-   * 草稿变化**不再**触发 fit —— 那是"放一张照片视图就突然放大"的根因。
-   */
-  const [fitSignal, setFitSignal] = useState<FitSignal>({ seq: 0, reason: 'initial-mount' });
   /** 效果图预览（阶段 22 重构版）：先看再存，与"直接生成"共用一份指令表。 */
   const [stillOpen, setStillOpen] = useState(false);
   /** 点了"给这一块加照片"之后，文件选择器回来要把照片挂到哪一块。 */
   const photoTargetRef = useRef<string | null>(null);
-  /** 显式 fit 的唯一出口：每个调用点都必须说清"为什么现在要动视野"。 */
-  const requestFit = useCallback((reason: FitSignal['reason']) => {
-    setFitSignal((prev) => ({ seq: prev.seq + 1, reason }));
-  }, []);
   /** 一行临时提示，几秒后自动消失。 */
   const [toastText, setToastText] = useState<string | null>(null);
   /** 刚刚导入的照片 id（托盘里置顶并标"刚刚导入"）。 */
@@ -791,7 +818,6 @@ function DarkApp(): JSX.Element {
       setToastText(`已导入 ${picked.length} 张照片，已在照片托盘中显示`);
       // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
       setNav((state) => pushFrame(state, 'photo-tray'));
-      requestFit('import-with-coords');
       setMode('edit');
     } catch {
       setError('读取照片失败。请重试，或换一个浏览器。');
@@ -845,7 +871,6 @@ function DarkApp(): JSX.Element {
     setPlacingPhotoId(null);
     setJustImported([]);
     // 选完来源把视野装进这趟行程（用户要求"窗口正好能把轨迹全部罩住"）
-    requestFit('source-selected');
     setMode('edit');
   }, []);
 
@@ -880,11 +905,6 @@ function DarkApp(): JSX.Element {
    */
   const handleScopeChoice = useCallback((next: ScopeChoice) => {
     setDraftHistory((state) => commit(state, setScopeOverride(state.present, next)));
-  }, []);
-
-  /** 拖动中：只改现状，不压历史（否则撤一次只退一个像素）。 */
-  const previewDraft = useCallback((next: EditableJourney) => {
-    setDraftHistory((state) => replace(state, next));
   }, []);
 
   /**
@@ -1069,8 +1089,7 @@ function DarkApp(): JSX.Element {
         setEditorView('canvas');
         setMode('edit');
         // 注入一份草稿 = "换了一个来源"：显式要求 fit（阶段 22.3 起不再有被动 fit）
-        requestFit('source-selected');
-      },
+          },
       openList() {
         setEditorView('list');
       },
@@ -1208,14 +1227,6 @@ function DarkApp(): JSX.Element {
       if (id === 'new:local') handlePickFiles();
     };
 
-    /** 点地图给某张照片定位置（补坐标内联化，不再跳页面）。 */
-    const handlePlacePhoto = (lat: number, lng: number): void => {
-      if (!placingPhotoId) return;
-      applyDraft(setPhotoLocation(draft, placingPhotoId, lat, lng));
-      setNav((state) => setSelectedPhoto(state, placingPhotoId));
-      setPlacingPhotoId(null);
-    };
-
     return (
       <>
         <BlockEditor
@@ -1226,46 +1237,20 @@ function DarkApp(): JSX.Element {
           onPreviewPlay={goPlay}
           onGeneratePlay={goPlay}
           onAddPhotos={(stopId) => handlePickFiles(stopId)}
-          onPreview={previewDraft}
           onCommit={applyDraft}
           onUndo={handleUndo}
           onRedo={handleRedo}
           canUndo={canUndo(draftHistory)}
           canRedo={canRedo(draftHistory)}
-          onOpenList={() => openLayer('list')}
-          onPlay={goPlay}
           onBack={handleBack}
           backLabel={navCanBack(nav) ? '← 返回' : '← 重来'}
-          skippedCount={skipped}
-          scopeChoice={scopeChoice}
-          onScopeChoiceChange={handleScopeChoice}
           onOpenPhotoTray={() => openLayer('photo-tray')}
           pendingPhotoCount={pendingPhotos}
           highlightedPhotoId={nav.selectedPhotoId}
-          placingPhotoId={placingPhotoId}
-          onPlacePhoto={handlePlacePhoto}
-          onCancelPlacing={() => setPlacingPhotoId(null)}
-          onLocatePhoto={(photoId) => {
-            setPendingPlaceAt(null);
-            setPlacingPhotoId(photoId);
-          }}
-          onFitAll={() => requestFit('fit-all')}
           mapFactory={gridMapFactory}
-          fitSignal={fitSignal}
           toast={toastText}
-          textDrafts={nav.textDrafts}
-          onTextDraftChange={(key, value) => setNav((state) => setTextDraft(state, key, value))}
-          onPlacePhotoAt={(photoId, lat, lng) =>
-            applyDraft(setPhotoLocation(draft, photoId, lat, lng))
-          }
           onClear={handleClear}
-          onSetClusterCover={draftActions.setCover}
-          onPickPhotoAt={(lat, lng) => {
-            // "在此处补坐标"：记住这个点，打开托盘让用户挑一张照片
-            setPendingPlaceAt({ lat, lng });
-            openLayer('photo-tray');
-          }}
-          sourceSlot={
+          topSlot={
             <SourcePicker
               currentLabel={sourceName ?? '选择行程 / 演示 / 新建'}
               groups={sourceGroups}

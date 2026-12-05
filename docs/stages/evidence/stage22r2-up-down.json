@@ -1,0 +1,26 @@
+{
+  "dragRetired": {
+    "handles": 0,
+    "gaps": 0,
+    "liftingClass": 0,
+    "order": [
+      "s1",
+      "s2",
+      "v1",
+      "s3"
+    ]
+  },
+  "afterMoveDown": [
+    "s2",
+    "s1",
+    "v1",
+    "s3"
+  ],
+  "afterMoveUp": [
+    "s1",
+    "s2",
+    "v1",
+    "s3"
+  ],
+  "note": "没有三杠手柄、没有\"放这里\"缝、没有抬起态；调序只有 ↑↓"
+}

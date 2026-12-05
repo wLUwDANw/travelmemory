@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent } from '@testing-library/react';
 import type { SystemPhoto } from '@travelmemory/photo-source';
 
-import { BlockEditor, LIFT_DELAY_MS } from './BlockEditor';
+import { BlockEditor } from './BlockEditor';
 import { setRouteMode } from './model';
 import { draftFromSystemPhotos, type EditableJourney } from '../core/editorModel';
 import {
@@ -179,67 +179,60 @@ describe('积木列表', () => {
   });
 });
 
-describe('长按抬起与插缝', () => {
-  it('按住 280ms 后抬起：出缝；落位只压一条历史', async () => {
+describe('调序：只有 ↑ / ↓（拖动已退役）', () => {
+  it('页面上不存在拖动痕迹：没有三杠手柄、没有"放这里"缝、没有抬起态', async () => {
     await render();
+    expect(container.querySelector('.block-handle')).toBeNull();
+    expect(container.querySelector('[data-gap]')).toBeNull();
+    expect(container.querySelector('.is-lifting')).toBeNull();
+    // 卡片上不该再挂 pointerdown 拖拽（用"按住也不出缝"表达）
     const first = placeBlocks()[0];
-
     act(() => {
       fireEvent.pointerDown(first, { button: 0, clientX: 40, clientY: 40 });
     });
-    expect(container.querySelector('[data-testid="gap-0"]')).toBeNull();
-
-    // 真实计时器 + 一次显式等待：fake timers 与 React act 的组合在这里会漏掉定时器
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, LIFT_DELAY_MS + 60));
+      await new Promise((resolve) => setTimeout(resolve, 360));
     });
-    expect(first.className).toContain('is-lifting');
-    // 三个地点 → 四个缝（0..3）
-    expect(container.querySelectorAll('[data-gap]')).toHaveLength(4);
+    expect(container.querySelector('[data-gap]')).toBeNull();
+    expect(container.querySelector('.is-lifting')).toBeNull();
+  });
 
+  it('↓ 把第一块下移一位，只压一条历史；↑ 挪回来', async () => {
+    await render();
     const before = commits;
-    act(() => {
-      fireEvent.click(container.querySelector<HTMLElement>('[data-testid="gap-3"]')!);
-    });
-
-    expect(latest.stops[2].id).toBe('s1');
-    expect(commits - before).toBe(1);
-    // 抬起态收起
-    expect(container.querySelector('[data-testid="gap-0"]')).toBeNull();
-  });
-
-  it('按住不到阈值就松手：不算抬起，什么都不变', async () => {
-    await render();
-    const first = placeBlocks()[0];
-    act(() => {
-      fireEvent.pointerDown(first, { button: 0, clientX: 40, clientY: 40 });
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      fireEvent.pointerUp(first);
-      await new Promise((resolve) => setTimeout(resolve, LIFT_DELAY_MS + 60));
-    });
-    expect(container.querySelector('[data-testid="gap-0"]')).toBeNull();
-    expect(latest.stops[0].id).toBe('s1');
-  });
-
-  it('键盘兜底：↓ 把第一块挪到第二块后面，↑ 挪回来', async () => {
-    await render();
     await act(async () => {
       placeBlocks()[0].querySelector<HTMLElement>('[data-action="move-down"]')?.click();
     });
     expect(latest.stops.map((stop) => stop.id)).toEqual(['s2', 's1', 's3']);
+    expect(commits - before).toBe(1);
 
-    // 现在 s1 排在第二：在它上面按 ↑ 才是"挪回去"
     await act(async () => {
       placeBlocks()[1].querySelector<HTMLElement>('[data-action="move-up"]')?.click();
     });
     expect(latest.stops.map((stop) => stop.id)).toEqual(['s1', 's2', 's3']);
+    expect(commits - before).toBe(2);
   });
 
-  it('第一块的 ↑ 与最后一块的 ↓ 是禁用的（不是点了没反应）', async () => {
+  it('移动地点块时，它出站的那段轨迹跟着走（轨迹不独立搬家）', async () => {
+    const base = draft();
+    base.stops[0].transportToNext = 'coach';
+    await render(base);
+
+    await act(async () => {
+      placeBlocks()[0].querySelector<HTMLElement>('[data-action="move-down"]')?.click();
+    });
+    const order = latest.stops.map((stop) => stop.id);
+    expect(order).toEqual(['s2', 's1', 's3']);
+    // 原来挂在 s1 上的"大巴"仍然挂在 s1 上（是它出站那一段）
+    expect(latest.stops.find((stop) => stop.id === 's1')!.transportToNext).toBe('coach');
+    // 轨迹块数量不变：3 站 → 2 段，没有多也没有少
+    expect(container.querySelectorAll('[data-testid="block-route"]')).toHaveLength(2);
+  });
+
+  it('↑↓ 的 aria-label 说清"挪哪一块"，首尾对应按钮禁用', async () => {
     await render();
     const blocks = placeBlocks();
+    expect(blocks[0].querySelector('[data-action="move-up"]')!.getAttribute('aria-label')).toContain('甲地');
     expect(blocks[0].querySelector<HTMLButtonElement>('[data-action="move-up"]')!.disabled).toBe(true);
     expect(blocks[2].querySelector<HTMLButtonElement>('[data-action="move-down"]')!.disabled).toBe(true);
   });

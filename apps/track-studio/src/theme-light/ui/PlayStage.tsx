@@ -39,6 +39,7 @@ import { mercX, mercY, wgs84ToGcj02 } from '@travelmemory/geo';
 
 import { initMap, type MapController } from '../map/controller';
 import { computeSegmentDurations, qToDistance, totalDurationSeconds } from '../../core/speedCurve';
+import { panoramaView, type CameraMode, type PanoramaView } from '../../core/cameraMode';
 import { canRecord, recordCanvas } from '../../core/videoRecorder';
 
 /** 下发地图中心的最小间隔（毫秒）——见文件头第 4 条。 */
@@ -271,6 +272,16 @@ export function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.
   const clock = clockRef.current;
 
   const [playing, setPlaying] = useState(false);
+  /**
+   * 相机模式（阶段 22 重构版 2.0）：
+   * - `follow`：跟光点走（原有行为）；
+   * - `panorama`：视角锁定并 fit 全轨迹，底图与胶囊不动，只有线和光点在走。
+   *
+   * 用 ref 同步给主循环：`q` 也不进 state，这里是同一条纪律 ——
+   * 每帧读一次 state 会让 60fps 的循环跟着 React 重渲染抖。
+   */
+  const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
+  const cameraModeRef = useRef<CameraMode>('follow');
   const [speed, setSpeed] = useState(1);
   const [fallback, setFallback] = useState(false);
   const [mapReady, setMapReady] = useState(false);
@@ -323,6 +334,20 @@ export function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.
     const scene = prepareScene(journey);
     const camera = new Camera();
     const pose = createPose();
+
+    /**
+     * 全景取景：一次算好，之后每帧只"照抄"。
+     *
+     * 投影平面是 GCJ-02（底图是高德），所以先把每个点 `wgs84ToGcj02`，
+     * 再交给 `panoramaView` —— 一份坐标系转换，不在这里各转一次。
+     */
+    const panoPoints = journey.photos
+      .filter((item) => item.lat !== null && item.lng !== null)
+      .map((item) => {
+        const gcj = wgs84ToGcj02(item.lng as number, item.lat as number);
+        return { lng: gcj.lng, lat: gcj.lat };
+      });
+    const panorama: PanoramaView | null = panoramaView(panoPoints, renderer.width, renderer.height);
 
     const start = samplePose(journey, 0, pose);
     camera.reset(start.lng, start.lat);
@@ -448,9 +473,26 @@ export function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.
 
       // W12-1：`q` 先经变速曲线换成弧长，再取样。q=0→0、q=1→totalMeters，单调不减。
       samplePose(journey, qToDistance(clock.q, journey, durations), pose);
-      camera.follow(pose.lng, pose.lat, step, DEFAULT_TAU / Math.max(1, clock.speed));
 
-      const camGcj = wgs84ToGcj02(camera.lng, camera.lat);
+      // 跟随：相机阻尼跟光点（原有行为）。全景：视角锁死，光点在固定画面里走。
+      let camGcj: { lng: number; lat: number };
+      if (cameraModeRef.current === 'panorama' && panorama) {
+        camGcj = panorama.center;
+        // 每帧按全景缩放重建比例：画面不动，但底图与轨迹都装得下
+        const fitted = analyticProjection(
+          panorama.center,
+          panorama.zoom,
+          renderer.width,
+          renderer.height,
+        );
+        proj.scaleX = fitted.scaleX;
+        proj.scaleY = fitted.scaleY;
+        // 相机状态也同步一下，切回跟随时不会从旧位置猛地跳过来
+        camera.reset(panorama.center.lng, panorama.center.lat);
+      } else {
+        camera.follow(pose.lng, pose.lat, step, DEFAULT_TAU / Math.max(1, clock.speed));
+        camGcj = wgs84ToGcj02(camera.lng, camera.lat);
+      }
       const camMx = mercX(camGcj.lng);
       const camMy = mercY(camGcj.lat);
 
@@ -627,6 +669,23 @@ export function PlayStage({ journey, onBack, onExported }: PlayStageProps): JSX.
           onKeyUp={handleSeekEnd}
           onChange={(event) => clock.seek(Number(event.target.value) / 1000)}
         />
+
+        <div className="camera-modes" role="group" aria-label="相机模式">
+          {(['follow', 'panorama'] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              className={`btn btn-tiny${cameraMode === mode ? ' is-active' : ''}`}
+              data-action={mode === 'follow' ? 'camera-follow' : 'camera-panorama'}
+              onClick={() => {
+                cameraModeRef.current = mode;
+                setCameraMode(mode);
+              }}
+            >
+              {mode === 'follow' ? '跟随' : '全景'}
+            </button>
+          ))}
+        </div>
 
         <div className="speeds" role="group" aria-label="播放倍速">
           {[1, 2, 4].map((item) => (

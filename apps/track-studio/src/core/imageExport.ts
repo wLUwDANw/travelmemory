@@ -32,7 +32,8 @@ import {
   type TransportMode,
 } from '@travelmemory/trail';
 
-import { stopCoordinate, type EditableJourney } from './editorModel';
+import { stopCoordinate, type EditableJourney, type VirtualType } from './editorModel';
+import { virtualIcon } from '../blocks/icons';
 
 export const EXPORT_WIDTH = 1600;
 export const EXPORT_HEIGHT = 1000;
@@ -59,6 +60,10 @@ export interface ExportStop {
   y: number;
   index: number;
   label: string;
+  /** 地点积木还是虚拟点（虚拟点画图标，不画圆点）。 */
+  kind?: 'place' | 'virtual';
+  /** 虚拟点的图标 key。 */
+  virtualType?: VirtualType;
 }
 
 export interface ExportThumb {
@@ -149,7 +154,16 @@ export function planJourneyImage(
 
   const stops: ExportStop[] = placed.map(({ stop, point }, index) => {
     const at = screen(point.lng, point.lat);
-    return { id: stop.id, x: at.x, y: at.y, index: index + 1, label: stop.name };
+    const virtual = stop.blockKind === 'virtual';
+    return {
+      id: stop.id,
+      x: at.x,
+      y: at.y,
+      index: index + 1,
+      label: virtual ? virtualIcon(stop.virtualType).label : stop.name,
+      kind: virtual ? 'virtual' : 'place',
+      ...(virtual ? { virtualType: stop.virtualType } : {}),
+    };
   });
 
   const lines: ExportLine[] = [];
@@ -186,7 +200,12 @@ export function planJourneyImage(
         PADDING / 2,
         Math.min(width - THUMB_W - PADDING / 2, at.x - THUMB_W / 2 + dx),
       ),
-      y: Math.max(HEADER, at.y - THUMB_H - 26 - dy),
+      // 上下都要夹：只夹上边时，靠近画布底部的站会把缩略图推出画外
+      // （用户看到的就是"效果图下边被砍掉"）。
+      y: Math.max(
+        HEADER,
+        Math.min(height - THUMB_H - 24, at.y - THUMB_H - 26 - dy),
+      ),
       w: THUMB_W,
       h: THUMB_H,
       dataUrl: cover.thumbnailDataUrl,
@@ -205,6 +224,54 @@ export function planJourneyImage(
     thumbs,
     skipped: draft.stops.length - placed.length,
   };
+}
+
+/**
+ * 在 `(cx, cy)` 画一枚虚拟点图标（边长 `size`，即"半尺寸胶囊"的视觉口径）。
+ *
+ * 用 `Path2D` 直接吃图标注册表里的 SVG path —— 只在这一处，不另写一套图形。
+ * `Path2D` 不存在时（老浏览器 / 假 ctx）退化成一个小方框，图仍然可辨。
+ */
+function drawVirtualIcon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  type: VirtualType | undefined,
+): void {
+  const icon = virtualIcon(type);
+  const half = size / 2;
+  ctx.save();
+  // 底盘：让图标在深色轨迹线上也有对比
+  ctx.beginPath();
+  ctx.fillStyle = 'rgba(8,18,31,0.86)';
+  ctx.arc(cx, cy, half + 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(125,211,252,0.7)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.translate(cx - half, cy - half);
+  ctx.scale(size / 24, size / 24);
+  ctx.strokeStyle = '#7dd3fc';
+  ctx.fillStyle = '#7dd3fc';
+  ctx.lineWidth = 1.8;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  const strokePaths = new Set(icon.strokePaths ?? []);
+  const canPath = typeof Path2D === 'function';
+  for (const d of icon.paths) {
+    if (canPath) {
+      const path = new Path2D(d);
+      if (strokePaths.has(d)) ctx.stroke(path);
+      else ctx.fill(path);
+      continue;
+    }
+    ctx.strokeRect(4, 4, 16, 16);
+    break;
+  }
+  ctx.restore();
 }
 
 /** `renderJourneyImage` 需要的外部能力（便于测试注入）。 */
@@ -256,8 +323,14 @@ export function renderJourneyImage(
     ctx.strokeRect(thumb.x, thumb.y, thumb.w, thumb.h);
   }
 
-  // 站点
+  // 站点：**虚拟点画图标**（半尺寸），照片地点画圆点。
+  // 图标复用的是 `blocks/icons.ts` 里那份 paths —— 与积木卡、地图胶囊同一份几何，
+  // 不存在"图上是个房子、列表里是张床"。
   for (const stop of plan.stops) {
+    if (stop.kind === 'virtual') {
+      drawVirtualIcon(ctx, stop.x, stop.y, 13, stop.virtualType);
+      continue;
+    }
     ctx.beginPath();
     ctx.fillStyle = '#7dd3fc';
     ctx.arc(stop.x, stop.y, 9, 0, Math.PI * 2);
@@ -281,7 +354,9 @@ export function renderJourneyImage(
   ctx.font = '500 20px system-ui, sans-serif';
   for (const stop of plan.stops) {
     ctx.fillStyle = '#e2e8f0';
-    ctx.fillText(stop.label, stop.x, stop.y + 38);
+    // 标签基线也要夹进画布：贴着底边的站名否则会被切掉半行
+    const baseline = Math.min(plan.height - 8, stop.y + 38);
+    ctx.fillText(stop.label, stop.x, baseline);
   }
 
   ctx.restore();

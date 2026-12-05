@@ -75,6 +75,14 @@ describe('dark App smoke', () => {
     expect(container.querySelector('.hud')).not.toBeNull();
     expect(container.textContent).toContain('导出视频');
     expect(container.textContent).toContain('重播');
+
+    // 阶段 22 重构版 2.0：两种相机模式都在，且演示舞台不再挂照片条
+    expect(container.querySelector('[data-action="camera-follow"]')).not.toBeNull();
+    expect(container.querySelector('[data-action="camera-panorama"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('照片托盘');
+    // 演示里没有积木编辑器，也没有照片抽屉
+    expect(container.querySelector('[data-testid="block-editor"]')).toBeNull();
+    expect(container.querySelector('[data-testid="photo-tray-drawer"]')).toBeNull();
   });
 
   it('来源搜索词：关掉浮层再打开还在（返回不丢输入）', async () => {

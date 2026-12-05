@@ -28,7 +28,7 @@
  * （预览 / 生成），并把问题列成可点击的清单。
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import {
   TRANSPORT_MODES,
@@ -66,14 +66,11 @@ import {
   validateDraft,
   type ValidationIssue,
 } from './validate';
-import { VIRTUAL_ICONS, virtualIcon } from './icons';
+import { VIRTUAL_ICONS, virtualAria, virtualIcon } from './icons';
 import { inspectRoute, inspectStop, formatCoord, type InspectCard } from './inspect';
 import { InspectPopover, useHoverInspect } from './InspectPopover';
 import { CoordsPicker } from './CoordsPicker';
 import './blockEditor.css';
-
-/** 长按抬起阈值（毫秒）。低于 250 会和"点击"混在一起，高于 350 用户以为没反应。 */
-export const LIFT_DELAY_MS = 280;
 
 export interface BlockEditorProps {
   draft: EditableJourney;
@@ -124,36 +121,6 @@ export interface BlockEditorProps {
   locatePhotoId?: string | null;
   onLocateHandled?: () => void;
 
-  /* ── 过渡期兼容（阶段 22 画布版的回调）─────────────────────────
-   *
-   * 两个 App 的状态机（`placingPhotoId` / `fitSignal` / `scopeChoice` / 文字抽屉）
-   * 是画布时代的产物。这次先把**编辑器**换掉，App 侧的清理单独一步做 ——
-   * 一次性删干净会让这一版的 diff 大到无法评审。
-   *
-   * 这些 props 只被"接受"，不参与渲染；下一版删。
-   */
-  sourceSlot?: ReactNode;
-  onPlay?: () => void;
-  /** 画布版拖动预览用的回调；块编辑器没有"拖动预览"这一步。 */
-  onPreview?: (next: EditableJourney) => void;
-  onAddPhotosLegacy?: () => void;
-  placingPhotoId?: string | null;
-  onPlacePhoto?: (lat: number, lng: number) => void;
-  onCancelPlacing?: () => void;
-  onPlacePhotoAt?: (photoId: string, lat: number, lng: number) => void;
-  onPickPhotoAt?: (lat: number, lng: number) => void;
-  onPhotoMoved?: (photoId: string, lat: number, lng: number) => void;
-  onLocatePhoto?: (photoId: string) => void;
-  onFitAll?: () => void;
-  fitSignal?: number | { seq: number; reason: string };
-  scopeChoice?: 'auto' | 'macro' | 'micro';
-  onScopeChoiceChange?: (next: 'auto' | 'macro' | 'micro') => void;
-  onOpenList?: () => void;
-  onSetClusterCover?: (memberStopIds: readonly string[], photoId: string) => void;
-  skippedCount?: number;
-  /** 输入中的半截文字（来源搜索等）：画布版用，块编辑器不再读。 */
-  textDrafts?: Record<string, string>;
-  onTextDraftChange?: (key: string, value: string) => void;
 }
 
 type PickerTarget =
@@ -181,7 +148,6 @@ export function BlockEditor({
   onPreviewPlay,
   onGeneratePlay,
   topSlot,
-  sourceSlot,
   drawerSlot,
   notice,
   toast,
@@ -195,7 +161,6 @@ export function BlockEditor({
   /** 地点块的下标（= 站点下标）。缝的位置也按这个数。 */
   const pointCount = blocks.filter((block) => block.kind !== 'route').length;
 
-  const [lifting, setLifting] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ stopId: string; value: string } | null>(null);
   /** 编辑已有虚拟点的图标 / 补充。 */
   const [virtualEdit, setVirtualEdit] = useState<{ stopId: string; note: string; type: VirtualType } | null>(null);
@@ -205,16 +170,7 @@ export function BlockEditor({
   const [issues, setIssues] = useState<ValidationIssue[] | null>(null);
   const [focusIssue, setFocusIssue] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
-  const liftTimer = useRef<number | null>(null);
   const hover = useHoverInspect();
-
-  const clearLiftTimer = useCallback(() => {
-    if (liftTimer.current !== null) {
-      window.clearTimeout(liftTimer.current);
-      liftTimer.current = null;
-    }
-  }, []);
-  useEffect(() => clearLiftTimer, [clearLiftTimer]);
 
   /* 托盘里点了"补全坐标"：打开它所在块的小窗（照片自己不带独立落点） */
   useEffect(() => {
@@ -273,34 +229,6 @@ export function BlockEditor({
     else onGeneratePlay();
   };
 
-  /* ── 长按抬起 ─────────────────────────────────────────────── */
-
-  const startLift = (blockId: string): void => {
-    clearLiftTimer();
-    liftTimer.current = window.setTimeout(() => {
-      setLifting(blockId);
-      // 抬起时把卡片滚到视野中间，避免"抬起来看不见它在哪"
-      const node = document.querySelector<HTMLElement>(`[data-block-id="${blockId}"]`);
-      node?.scrollIntoView?.({ block: 'center' });
-    }, LIFT_DELAY_MS);
-  };
-
-  const cancelLift = (): void => {
-    clearLiftTimer();
-    setLifting(null);
-  };
-
-  const dropAt = (gapIndex: number): void => {
-    const blockId = lifting;
-    setLifting(null);
-    if (!blockId) return;
-    const current = pointIndexOf(blockId);
-    if (current < 0) return;
-    const target = gapIndex > current ? gapIndex - 1 : gapIndex;
-    if (target === current) return;
-    commit(moveBlockToIndex(draft, blockId, target));
-  };
-
   /* ── 块操作 ───────────────────────────────────────────────── */
 
   const handleAddPlace = (afterStopId: string | null): void => {
@@ -316,10 +244,12 @@ export function BlockEditor({
   };
 
   const handleLocate = (stop: EditableStop): void => {
+    const hasPoint = blockCoordinate(stop) !== null;
     setPicker({
       kind: 'point',
       stopId: stop.id,
-      title: stop.blockKind === 'virtual' ? '给这个虚拟点选位置' : '给这个地点选位置',
+      // 标题带块名：用户从小窗第一行就能确认"我在改哪一块"
+      title: hasPoint ? `给「${stop.name}」重新选位置` : `给「${stop.name}」补坐标`,
     });
   };
 
@@ -380,35 +310,18 @@ export function BlockEditor({
     return stop ? blockCoordinate(stop) : null;
   };
 
-  const renderGap = (gapIndex: number): JSX.Element => (
-    <div key={`gap-${gapIndex}`} className={`block-gap${lifting ? ' is-open' : ''}`}>
-      {lifting ? (
-        <button
-          type="button"
-          className="block-gap-btn"
-          data-gap={gapIndex}
-          data-testid={`gap-${gapIndex}`}
-          onClick={() => dropAt(gapIndex)}
-        >
-          放这里
-        </button>
-      ) : null}
-    </div>
-  );
-
   const renderPlace = (block: Extract<Block, { kind: 'place' | 'virtual' }>): JSX.Element => {
     const stop = block.stop;
     const isVirtual = block.kind === 'virtual';
     const cover = coverPhotoOf(stop);
     const point = blockCoordinate(stop);
-    const liftingThis = lifting === block.id;
     const icon = isVirtual ? virtualIcon(stop.virtualType) : null;
     const card = inspectStop(stop);
 
     return (
       <div
         key={block.id}
-        className={`block block--${block.kind}${liftingThis ? ' is-lifting' : ''}${
+        className={`block block--${block.kind}${
           highlightedPhotoId && stop.photos.some((photo) => photo.id === highlightedPhotoId)
             ? ' is-highlighted'
             : ''
@@ -419,23 +332,7 @@ export function BlockEditor({
         data-testid={`block-${block.kind}`}
         onPointerEnter={(event) => showCard(card, event.currentTarget)}
         onPointerLeave={hover.hide}
-        onPointerDown={(event) => {
-          // 只有左键 / 触摸开始长按；右键不该抬起积木。
-          // jsdom 的 PointerEvent 没有 `button` 时按 0 处理（测试环境差异，不是产品逻辑）。
-          if (event.button !== undefined && event.button !== 0) return;
-          // 按在卡片里的按钮/输入框上时不算"拖块"：否则长按"删"会把整块抬起来
-          const target = event.target as HTMLElement | null;
-          if (target?.closest('button, input, select, form')) return;
-          startLift(block.id);
-        }}
-        onPointerUp={cancelLift}
-        onPointerCancel={cancelLift}
       >
-        <div className="block-handle" aria-hidden="true">
-          <span />
-          <span />
-          <span />
-        </div>
 
         {isVirtual ? (
           <span className="block-icon" aria-label={icon?.label} role="img">
@@ -505,23 +402,23 @@ export function BlockEditor({
         <div className="block-actions">
           <button
             type="button"
-            className="block-btn"
+            className="block-btn block-btn--arrow"
             data-action="move-up"
-            aria-label="上移一块"
-            title="上移一块（键盘也能用）"
+            aria-label={`把「${stop.name}」上移一位`}
+            title="上移一位"
             disabled={pointIndexOf(block.id) <= 0}
-            onClick={() => dropAtFrom(block.id, pointIndexOf(block.id) - 1)}
+            onClick={() => moveTo(block.id, -1)}
           >
             ↑
           </button>
           <button
             type="button"
-            className="block-btn"
+            className="block-btn block-btn--arrow"
             data-action="move-down"
-            aria-label="下移一块"
-            title="下移一块"
+            aria-label={`把「${stop.name}」下移一位`}
+            title="下移一位"
             disabled={pointIndexOf(block.id) >= pointCount - 1}
-            onClick={() => dropAtFrom(block.id, pointIndexOf(block.id) + 2)}
+            onClick={() => moveTo(block.id, 1)}
           >
             ↓
           </button>
@@ -561,12 +458,12 @@ export function BlockEditor({
           )}
           <button
             type="button"
-            className="block-btn"
+            className={`block-btn${point ? '' : ' block-btn--attention'}`}
             data-action="locate-block"
-            aria-label="在地图上选这个点的位置"
+            aria-label={`给「${stop.name}」${point ? '重新选位置' : '补坐标'}`}
             onClick={() => handleLocate(stop)}
           >
-            选点
+            {point ? '选点' : '补坐标'}
           </button>
           <button
             type="button"
@@ -621,8 +518,8 @@ export function BlockEditor({
                   type="button"
                   className={`block-icon-option${virtualEdit.type === def.key ? ' is-active' : ''}`}
                   data-icon={def.key}
-                  aria-label={`${def.label}：${def.hint}`}
-                  title={`${def.label}：${def.hint}`}
+                  aria-label={virtualAria(def.key)}
+                  title={virtualAria(def.key)}
                   onClick={() => setVirtualEdit({ ...virtualEdit, type: def.key })}
                 >
                   <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -676,12 +573,19 @@ export function BlockEditor({
     );
   };
 
-  /** ↑/↓ 与"放到缝里"共用同一套落位逻辑（缝下标 → 站点下标）。 */
-  const dropAtFrom = (blockId: string, gapIndex: number): void => {
+  /**
+   * 排序的**唯一入口**：上移一位 / 下移一位。
+   *
+   * 拖动已整体退役（长按计时器、"放这里"缝、`elementFromPoint` 全部删掉）：
+   * 那套东西在真机上不稳、在测试里也不稳，而用户要的只是"往前挪一格"。
+   * 轨迹块不参与：它被 `projectBlocks` 绑在 `stop[i] → stop[i+1]` 上，
+   * 跟着地点块走，没有 UI 能把它插到别的两点之间。
+   */
+  const moveTo = (blockId: string, delta: -1 | 1): void => {
     const current = pointIndexOf(blockId);
     if (current < 0) return;
-    const target = gapIndex > current ? gapIndex - 1 : gapIndex;
-    if (target === current || target < 0 || target > pointCount - 1) return;
+    const target = current + delta;
+    if (target < 0 || target > pointCount - 1) return;
     commit(moveBlockToIndex(draft, blockId, target));
   };
 
@@ -767,7 +671,7 @@ export function BlockEditor({
         <button type="button" className="fl-chip" data-testid="workspace-back" onClick={onBack}>
           {backLabel}
         </button>
-        {topSlot ?? sourceSlot}
+        {topSlot}
         <span className="fl-chip fl-chip--plain" data-testid="block-status">
           {pointCount} 个地点 · {Math.max(0, pointCount - 1)} 段轨迹
           {pendingPhotoCount > 0 ? ` · ${pendingPhotoCount} 张待定位` : ''}
@@ -807,17 +711,9 @@ export function BlockEditor({
               </div>
             </div>
           ) : null}
-          {renderGap(0)}
-          {blocks.map((block) => {
-            if (block.kind === 'route') return renderRoute(block);
-            const element = renderPlace(block);
-            return (
-              <div key={block.id} className="block-unit">
-                {element}
-                {renderGap(pointIndexOf(block.stop.id) + 1)}
-              </div>
-            );
-          })}
+          {blocks.map((block) =>
+            block.kind === 'route' ? renderRoute(block) : renderPlace(block),
+          )}
         </div>
       </div>
 
@@ -871,8 +767,8 @@ export function BlockEditor({
                 type="button"
                 className={`block-icon-option${newVirtual.type === def.key ? ' is-active' : ''}`}
                 data-icon={def.key}
-                aria-label={`${def.label}：${def.hint}`}
-                title={`${def.label}：${def.hint}`}
+                aria-label={virtualAria(def.key)}
+                title={virtualAria(def.key)}
                 onClick={() => setNewVirtual({ ...newVirtual, type: def.key })}
               >
                 <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">

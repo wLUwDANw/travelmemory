@@ -52,6 +52,8 @@ export interface TilesEditorMapOptions {
    * 否则提示条会闪）。
    */
   onProviderChange?: (tiles: boolean) => void;
+  /** 轮廓是否就绪（降级格网时用来告诉调用方"省界到了没有"）。 */
+  onOutlineChange?: (ready: boolean) => void;
   onViewChange?: (view: MapView) => void;
 }
 
@@ -171,6 +173,7 @@ export function createTilesEditorMap(
       options.onViewChange?.(view);
       for (const handler of viewHandlers) handler(view);
     },
+    ...(options.onOutlineChange ? { onOutlineChange: options.onOutlineChange } : {}),
   });
   grid.onClick((lng, lat, at) => {
     for (const handler of clickHandlers) handler(lng, lat, at);

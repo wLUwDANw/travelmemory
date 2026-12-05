@@ -875,3 +875,14 @@
   color: var(--text);
 }
 
+
+/* ── 相机模式切换（阶段 22 重构版 2.0） ──────────────────────────── */
+.camera-modes {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.camera-modes .btn {
+  min-width: 48px;
+}

@@ -38,6 +38,8 @@ import {
   type TransportMode,
 } from '@travelmemory/trail';
 import type { SystemPhoto } from '@travelmemory/photo-source';
+
+import { virtualIcon } from '../blocks/icons';
 import type { JourneyBundle } from '@travelmemory/journey-transfer';
 
 import { buildJourneyBundle } from './journeyBuild';
@@ -124,6 +126,7 @@ export type BlockKind = 'place' | 'virtual';
 
 /** 虚拟点的用途（图标注册表的 key 与它一一对应）。 */
 export type VirtualType =
+  | 'home'
   | 'fuel'
   | 'lodging'
   | 'meal'
@@ -467,6 +470,36 @@ export function trailPhotoReport(draft: EditableJourney): TrailPhotoReport {
         placeName: stop.name,
         locationSource: manual ? 'manual' : 'exif',
       });
+    }
+
+    /**
+     * 虚拟点也要上轨迹（阶段 22 重构版 2.0 修的真 bug）。
+     *
+     * 以前这里只为 `stop.photos` 产出 `Photo`，而虚拟点 `photos` 恒为 0 ——
+     * 于是它在 `prepareScene` 里根本不存在：作为起点没有第一段、作为终点没有最后一段、
+     * 作为中间点前后都断。用户看到的正是"虚拟点在预览里没有轨迹过去"。
+     *
+     * 合成规则（不进编辑器、不算照片张数）：
+     * - id 带 `virtual:` 前缀，保证与真实照片 id 不可能撞；
+     * - `thumb` 留空 → 播放器画图标/圆点而不是缩略图；
+     * - `placeName` 用图标中文名（「家」「住宿」），悬浮卡与导出都用它；
+     * - 时间取该站日期的正午（UTC），保证按日期排序时落在当天中间。
+     */
+    if (stop.blockKind === 'virtual' && manual) {
+      const time = Date.parse(`${stop.date}T12:00:00.000Z`);
+      photos.push({
+        id: `virtual:${stop.id}`,
+        thumb: '',
+        lat: manual.lat,
+        lng: manual.lng,
+        takenAt: Number.isFinite(time) ? time : Date.now(),
+        placeName: virtualIcon(stop.virtualType).label,
+        locationSource: 'manual',
+        ...(stop.transportToNext !== null && stop.transportToNext !== undefined
+          ? { transportToNext: stop.transportToNext }
+          : {}),
+      });
+      return;
     }
 
     // 离站那一段的交通方式挂在"这一站最后一张能上线的照片"上。
