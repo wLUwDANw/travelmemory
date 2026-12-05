@@ -99,7 +99,9 @@ describe('两个入口的积木编辑器一致', () => {
     expect(dark.actions).toEqual(
       expect.arrayContaining(['undo', 'redo', 'clear', 'add-photos', 'add-virtual', 'validate']),
     );
+    // 五个出口的顺序固定（§4.1）
     expect(dark.exportActions).toEqual([
+      'generate-html',
       'generate-image',
       'generate-play',
       'preview-image',

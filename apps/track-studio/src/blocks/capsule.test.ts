@@ -6,6 +6,7 @@ import {
   CAPSULE_METRICS,
   capsuleHitBox,
   hitCapsule,
+  hitTestScene,
   photoCapsuleRectForImage,
 } from './capsule';
 
@@ -84,5 +85,34 @@ describe('photoCapsuleRectForImage（按原始比例，不裁边）', () => {
   it('尾巴尖仍锚在 (x, y)：本体底边在 y - tail', () => {
     const rect = photoCapsuleRectForImage(fake(1200, 900), 2, { x: 50, y: 300 });
     expect(rect.top + rect.height).toBeCloseTo(300 - 8 * 2, 5);
+  });
+});
+
+describe('hitTestScene（演示台命中）', () => {
+  const scene = {
+    photoMX: new Float32Array([0.5, 0.6]),
+    photoMY: new Float32Array([0.5, 0.5]),
+    photoCount: 2,
+  };
+  const proj = { ox: 100, oy: 100, cx: 0.5, cy: 0.5, scaleX: 1000, scaleY: 1000 };
+
+  it('点胶囊命中 place', () => {
+    const hit = hitTestScene({ x: 100, y: 80 }, scene, proj, { ids: ['p1', 'p2'] });
+    expect(hit).toEqual({ kind: 'place', id: 'p1' });
+  });
+
+  it('虚拟点返回 virtual', () => {
+    const meta = new Map([['p1', { kind: 'virtual' as const, virtualType: 'home' as const }]]);
+    const hit = hitTestScene({ x: 100, y: 80 }, scene, proj, { ids: ['p1', 'p2'], meta });
+    expect(hit).toEqual({ kind: 'virtual', id: 'p1' });
+  });
+
+  it('点在两点连线上命中 route，id 带两端', () => {
+    const hit = hitTestScene({ x: 150, y: 100 }, scene, proj, { ids: ['p1', 'p2'] });
+    expect(hit).toEqual({ kind: 'route', id: 'route:p1->p2' });
+  });
+
+  it('空白处返回 null', () => {
+    expect(hitTestScene({ x: 400, y: 400 }, scene, proj, { ids: ['p1', 'p2'] })).toBeNull();
   });
 });

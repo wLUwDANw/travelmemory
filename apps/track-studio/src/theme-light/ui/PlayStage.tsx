@@ -43,9 +43,12 @@ import { panoramaView, type CameraMode, type PanoramaView } from '../../core/cam
 import {
   drawSceneCapsules,
   gradientCapsuleImage,
+  hitTestScene,
   type SceneCapsuleInput,
   type SceneCapsuleMeta,
 } from '../../blocks/capsule';
+import { InspectPopover, useHoverInspect } from '../../blocks/InspectPopover';
+import type { InspectCard } from '../../blocks/inspect';
 import { canRecord, recordCanvas } from '../../core/videoRecorder';
 
 /** 下发地图中心的最小间隔（毫秒）——见文件头第 4 条。 */
@@ -266,9 +269,17 @@ export interface PlayStageProps {
   onExported: (blob: Blob) => void;
   /** 胶囊类型（虚拟点画半尺寸图标）。没有就全部按照片处理。 */
   capsuleMeta?: Map<string, SceneCapsuleMeta>;
+  /** 命中 id → 信息卡（App 侧用 `buildHoverCards` 建好）。 */
+  hoverCards?: Map<string, InspectCard>;
 }
 
-export function PlayStage({ journey, onBack, onExported, capsuleMeta }: PlayStageProps): JSX.Element {
+export function PlayStage({
+  journey,
+  onBack,
+  onExported,
+  capsuleMeta,
+  hoverCards,
+}: PlayStageProps): JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rangeRef = useRef<HTMLInputElement>(null);
@@ -289,7 +300,11 @@ export function PlayStage({ journey, onBack, onExported, capsuleMeta }: PlayStag
    * 每帧读一次 state 会让 60fps 的循环跟着 React 重渲染抖。
    */
   const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
+  /** 演示台 hover（5.0）：几何命中在 canvas 上算，卡片复用 InspectPopover。 */
+  const hover = useHoverInspect();
   const cameraModeRef = useRef<CameraMode>('follow');
+  /** 上一帧的投影与场景：pointermove 命中时直接用，不重算。 */
+  const hitRef = useRef<{ proj: { ox: number; oy: number; cx: number; cy: number; scaleX: number; scaleY: number }; scene: { photoMX: Float32Array; photoMY: Float32Array; photoCount: number } } | null>(null);
   /** 胶囊素材：封面图按 id 预解码，主循环里只查表。 */
   const capsuleImagesRef = useRef<Map<string, CanvasImageSource>>(new Map());
   useEffect(() => {
@@ -555,6 +570,7 @@ export function PlayStage({ journey, onBack, onExported, capsuleMeta }: PlayStag
         ...(capsuleMeta ? { meta: capsuleMeta } : {}),
       };
       drawSceneCapsules(ctx2d, scene, proj, capsuleInput);
+      hitRef.current = { proj, scene };
 
       // 进度条直接写 DOM：60fps 的 setState 会把主线程吃掉
       const range = rangeRef.current;
@@ -664,7 +680,32 @@ export function PlayStage({ journey, onBack, onExported, capsuleMeta }: PlayStag
       <div className="stage-map" ref={hostRef} />
       {/* 遮罩：盖住底图尚未铺满的空白。纯色 + opacity 过渡，不用 backdrop-filter（全屏重采样吃帧）。 */}
       <div className="stage-scrim" style={{ opacity: mapReady ? 0 : 1 }} />
-      <canvas className="stage-canvas" ref={canvasRef} />
+      <canvas
+        className="stage-canvas"
+        ref={canvasRef}
+        onPointerMove={(event) => {
+          const hit = hitRef.current;
+          const cards = hoverCards;
+          if (!hit || !cards) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          const found = hitTestScene(
+            { x: event.clientX - rect.left, y: event.clientY - rect.top },
+            hit.scene,
+            hit.proj,
+            { ids: journey.photos.map((item) => item.id), ...(capsuleMeta ? { meta: capsuleMeta } : {}) },
+          );
+          const card = found ? cards.get(found.id) : undefined;
+          if (card) hover.show(card, { x: event.clientX, y: event.clientY });
+          else hover.hide();
+        }}
+        onPointerLeave={hover.hide}
+      />
+      <InspectPopover
+        card={hover.card}
+        anchor={hover.anchor}
+        visible={hover.visible}
+        testId="stage-inspect"
+      />
 
       <div className="stage-top">
         {/* 阶段 20：返回从右上移到左上，并按统一文案写成「← 返回」。

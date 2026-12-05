@@ -58,7 +58,8 @@ NOT RUN / 未实测（真高德底图、真机 MediaRecorder、真实 EXIF 点�
 | [stage22-block-editor-rewrite.md](./stage22-block-editor-rewrite.md)（**已归档**） | 阶段 22 重构版：积木式行程编辑器（**现行真相**） | 未验证 | 地点/轨迹积木、长按抬起插缝、小窗选点、出口校验、虚拟点图标；相机双模式与录制矢量底图未做；真机触摸/真实 Key 待人工 |
 | [stage22-block-editor-rewrite-2.md](./stage22-block-editor-rewrite-2.md)（**已归档**） | 阶段 22 重构版 2.0：交互收敛与出口补全（**现行真相**） | 未验证 | 拖动退役、虚拟点上轨迹、小窗轮廓、效果图不裁切、演示双相机模式；高德快照与 canvas hover 未做 |
 | [stage22-block-editor-rewrite-3.md](./stage22-block-editor-rewrite-3.md)（**已归档**） | 阶段 22 重构版 3.0：托盘退役、吞块修复、胶囊统一（**现行真相**） | 未验证 | 无照片托盘 + 大图查看器；加照片不删块；效果图/演示统一胶囊；演示 hover 未做 |
-| [stage22-block-editor-rewrite-4.md](./stage22-block-editor-rewrite-4.md) | 阶段 22 重构版 4.0：顺序真相、胶囊比例与入口收敛（**现行真相**） | 未验证 | 数组顺序为唯一真相；胶囊按原比例 contain；效果图无文字；入口只有＋照片/＋虚拟点；丢草稿动作二次确认；演示 hover 未做 |
+| [stage22-block-editor-rewrite-4.md](./stage22-block-editor-rewrite-4.md)（**已归档**） | 阶段 22 重构版 4.0：顺序真相、胶囊比例与入口收敛（**现行真相**） | 未验证 | 数组顺序为唯一真相；胶囊按原比例 contain；效果图无文字；入口只有＋照片/＋虚拟点；丢草稿动作二次确认；演示 hover 未做 |
+| [stage22-block-editor-rewrite-5.md](./stage22-block-editor-rewrite-5.md) | 阶段 22 重构版 5.0：顺序根因、自动补坐标与单文件演示网页（**现行真相**） | 未验证 | 播放器 takenAt 按数组重写；导入单次构造；离线 HTML 演示；演示台 hover；HTML 离线验证与实机截图未跑 |
 
 ## 每份文档固定包含
 

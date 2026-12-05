@@ -564,9 +564,41 @@ export function draftToTrailPhotos(draft: EditableJourney): Photo[] {
   return trailPhotoReport(draft).photos;
 }
 
-/** 积木模式：按数组顺序，不按日期重排。 */
+/**
+ * 播放器的固定时间基准（1970-01-01T00:00:00Z）与步长。
+ *
+ * 为什么要有：`packages/trail` 的 `buildJourney()` 内部还会 `sort(a.takenAt - b.takenAt)`。
+ * 只把草稿顺序修对没用 —— 传给播放器的 `takenAt` 只要不是单调递增，
+ * 虚拟点就会被排到末尾（用户实机看到的正是这个）。
+ *
+ * 所以积木模式下，`takenAt` **不再代表拍摄时刻**，而是"第几个点"：
+ * 基准 + 下标 × 步长。真实拍摄时间仍在 `EditablePhoto.takenAt` 里，
+ * 只用于展示，不参与排序。
+ */
+export const PLAYBACK_TIME_BASE_MS = Date.UTC(1970, 0, 1);
+export const PLAYBACK_TIME_STEP_MS = 60_000;
+
+/**
+ * 积木模式：按数组顺序产出轨迹点，并把 `takenAt` 重写成**单调递增**。
+ *
+ * 这是"虚拟点排到最后"的根因修复：`buildJourney` 的排序保留不动，
+ * 但它拿到的输入已经与积木顺序一致，排完还是同一个顺序。
+ */
 export function draftToTrailPhotosInOrder(draft: EditableJourney): Photo[] {
-  return trailPhotoReportInOrder(draft).photos;
+  return withMonotonicTimes(trailPhotoReportInOrder(draft).photos);
+}
+
+/**
+ * 把一组点的 `takenAt` 按**数组下标**重写（纯函数，不改入参）。
+ *
+ * 抽出来是为了让 HTML 导出、E2E 断言、单测都用同一套时间口径 ——
+ * 三处各写一遍就会出现"页面上对、导出后错"。
+ */
+export function withMonotonicTimes(photos: readonly Photo[]): Photo[] {
+  return photos.map((photo, index) => ({
+    ...photo,
+    takenAt: PLAYBACK_TIME_BASE_MS + index * PLAYBACK_TIME_STEP_MS,
+  }));
 }
 
 /** 哪些照片不会上轨迹（列表编辑器用来提示"这 N 张没有位置"）。 */

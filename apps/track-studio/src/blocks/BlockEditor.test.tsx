@@ -77,6 +77,7 @@ function Harness({ initial }: { initial: EditableJourney }) {
       mapFactory={gridMapFactory}
       onPreviewImage={onPreviewImage}
       onGenerateImage={() => undefined}
+      onGenerateHtml={() => undefined}
       onPreviewPlay={() => undefined}
       onGeneratePlay={() => undefined}
     />

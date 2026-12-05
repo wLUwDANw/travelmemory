@@ -76,9 +76,11 @@ import {
 } from '../core/editorHistory';
 import { BlockEditor } from '../blocks/BlockEditor';
 import { ConfirmDialog } from '../blocks/ConfirmDialog';
+import { buildHtmlShare, safeFileName } from '../blocks/htmlShare';
+import { htmlShareInputFromDraft } from '../blocks/htmlShareInput';
 import { isDraftDirty, serializeDraft } from '../blocks/dirtyGuard';
 import { StillPreview } from '../blocks/StillPreview';
-import { addPhotosToBlock, appendPhotoBlocks } from '../blocks/model';
+import { applyPhotoImport } from '../blocks/model';
 import { gridMapFactory } from '../map/editorMap';
 import { ListEditor } from '../editor/ListEditor';
 import { setScopeOverride, type ScopeChoice } from '../core/viewScope';
@@ -102,7 +104,16 @@ import { Landing } from './ui/Landing';
 import { SetupPanel } from './ui/SetupPanel';
 import { Timeline, type TimelineHandle } from './ui/Timeline';
 import { panoramaView, type CameraMode, type PanoramaView } from '../core/cameraMode';
-import { drawSceneCapsules, gradientCapsuleImage, type SceneCapsuleMeta } from '../blocks/capsule';
+import {
+  drawSceneCapsules,
+  gradientCapsuleImage,
+  hitTestScene,
+  type SceneCapsuleMeta,
+} from '../blocks/capsule';
+import { InspectPopover, useHoverInspect } from '../blocks/InspectPopover';
+import { buildHoverCards } from '../blocks/inspect';
+import { haversine } from '@travelmemory/geo';
+import type { InspectCard } from '../blocks/inspect';
 import './styles.css';
 
 type Mode = 'landing' | 'setup' | 'edit' | 'play' | 'done';
@@ -165,9 +176,11 @@ interface PlayStageProps {
   onExported: (blob: Blob) => void;
   /** 胶囊类型（虚拟点画半尺寸图标）。没有就全部按照片处理。 */
   capsuleMeta?: Map<string, SceneCapsuleMeta>;
+  /** 命中 id → 信息卡。 */
+  hoverCards?: Map<string, InspectCard>;
 }
 
-function PlayStage({ journey, onBack, onExported, capsuleMeta }: PlayStageProps): JSX.Element {
+function PlayStage({ journey, onBack, onExported, capsuleMeta, hoverCards }: PlayStageProps): JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hudRef = useRef<HudHandle>(null);
@@ -192,6 +205,11 @@ function PlayStage({ journey, onBack, onExported, capsuleMeta }: PlayStageProps)
   const [playing, setPlaying] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
   const cameraModeRef = useRef<CameraMode>('follow');
+  const hover = useHoverInspect();
+  const hitRef = useRef<{
+    proj: { ox: number; oy: number; cx: number; cy: number; scaleX: number; scaleY: number };
+    scene: { photoMX: Float32Array; photoMY: Float32Array; photoCount: number };
+  } | null>(null);
   /**
    * 胶囊素材（阶段 22 重构版 3.0）：封面图按 id 预解码，meta 说明哪一点是虚拟点。
    * 每帧只查表，不在主循环里 new Image。
@@ -449,6 +467,7 @@ function PlayStage({ journey, onBack, onExported, capsuleMeta }: PlayStageProps)
       renderer.draw(drawState);
 
       // 胶囊画在轨迹之上：与效果图、积木卡同一套几何
+      hitRef.current = { proj, scene };
       const capsuleCtx = canvasRef.current?.getContext('2d');
       if (capsuleCtx) {
         drawSceneCapsules(capsuleCtx, scene, proj, {
@@ -577,7 +596,26 @@ function PlayStage({ journey, onBack, onExported, capsuleMeta }: PlayStageProps)
       {/* 盖住底图尚未铺满时的占位；就绪后淡出。纯色 + opacity 过渡＝合成器单层操作，
           不要加 backdrop-filter（全屏重采样会吃掉帧率）。 */}
       <div className="map-scrim" style={{ opacity: mapReady ? 0 : 1 }} />
-      <canvas className="play-canvas" ref={canvasRef} />
+      <canvas
+        className="play-canvas"
+        ref={canvasRef}
+        onPointerMove={(event) => {
+          const hit = hitRef.current;
+          if (!hit || !hoverCards) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          const found = hitTestScene(
+            { x: event.clientX - rect.left, y: event.clientY - rect.top },
+            hit.scene,
+            hit.proj,
+            { ids: journey.photos.map((item) => item.id), ...(capsuleMeta ? { meta: capsuleMeta } : {}) },
+          );
+          const card = found ? hoverCards.get(found.id) : undefined;
+          if (card) hover.show(card, { x: event.clientX, y: event.clientY });
+          else hover.hide();
+        }}
+        onPointerLeave={hover.hide}
+      />
+      <InspectPopover card={hover.card} anchor={hover.anchor} visible={hover.visible} testId="stage-inspect" />
       <Hud ref={hudRef} title={journey.title} subtitle={journey.subtitle} />
       <button type="button" className="back-btn" onClick={onBack}>
         ← 返回
@@ -845,14 +883,11 @@ function DarkApp(): JSX.Element {
       // 于是"导入成功但地图上什么都没有"（用户报的"独立端口添加图片之后找不到"）。
       const target = photoTargetRef.current;
       photoTargetRef.current = null;
-      // 新加的照片块若没有坐标，编辑器会自己开一次补坐标小窗（只弹一次）
-      if (!target) {
-        const created = appendPhotoBlocks(draftHistory.present, picked);
-        setAutoLocateStopId(created.stopIds[0] ?? null);
-        setDraftHistory((state) => commit(state, appendPhotoBlocks(state.present, picked).draft));
-      } else {
-        setDraftHistory((state) => commit(state, addPhotosToBlock(state.present, target, picked)));
-      }
+      // **只调一次模型**：commit 的就是这里算出来的 draft，autoLocate 也从它里面挑。
+      // 上一版调了两次 appendPhotoBlocks，两次的 id 不同 → 自动补坐标指向不存在的块。
+      const result = applyPhotoImport(draftHistory.present, picked, target);
+      setDraftHistory((state) => commit(state, result.draft));
+      setAutoLocateStopId(result.autoLocateStopId);
       setDraftActive(true);
       setToastText(`已把 ${picked.length} 张照片加到积木里`);
       setMode('edit');
@@ -1038,6 +1073,21 @@ function DarkApp(): JSX.Element {
     setSavedSnapshot(serializeDraft(draftHistory.present));
   }, [draftHistory.present]);
 
+
+  /** 生成单文件演示网页（离线）：成功后直接下载并标记已保存。 */
+  const handleGenerateHtml = useCallback((): void => {
+    try {
+      const source = draftHistory.present;
+      const { html, warnings } = buildHtmlShare(htmlShareInputFromDraft(source));
+      downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), safeFileName(source.title));
+      if (warnings.length > 0) setToastText(warnings[0]);
+      else setToastText('已生成演示网页，双击即可离线查看');
+      markSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '生成演示网页失败。');
+    }
+  }, [draftHistory.present, markSaved]);
+
   const handleExportImage = useCallback(async (): Promise<void> => {
     if (!exportDraft) return;
     const collection = await loadProvinces();
@@ -1081,6 +1131,27 @@ function DarkApp(): JSX.Element {
     }
     return meta;
   }, [draftActive, draftHistory.present]);
+
+  /** 演示 hover 的卡片表（与积木列表、效果图同一套文案）。 */
+  const hoverCards = useMemo(() => {
+    const photos = draftToTrailPhotosInOrder(draftHistory.present);
+    return buildHoverCards(
+      photos.map((item) => ({
+        id: item.id,
+        placeName: item.placeName,
+        lat: item.lat,
+        lng: item.lng,
+        transportToNext: item.transportToNext,
+      })),
+      (a, b) => haversine(a.lat, a.lng, b.lat, b.lng),
+      (id) => {
+        const stopId = id.startsWith('virtual:') ? id.slice('virtual:'.length) : null;
+        return draftHistory.present.stops.find((stop) =>
+          stopId ? stop.id === stopId : stop.photos.some((photo) => photo.id === id),
+        ) ?? null;
+      },
+    );
+  }, [draftHistory.present]);
 
   const handleExported = useCallback((blob: Blob) => {
     setVideoBlob(blob);
@@ -1311,6 +1382,7 @@ function DarkApp(): JSX.Element {
           tone="dark"
           onPreviewImage={() => setStillOpen(true)}
           onGenerateImage={() => void handleExportImage()}
+          onGenerateHtml={handleGenerateHtml}
           onPreviewPlay={goPlay}
           onGeneratePlay={goPlay}
           onAddPhotos={(stopId) => handlePickFiles(stopId)}
@@ -1405,6 +1477,7 @@ function DarkApp(): JSX.Element {
         onBack={handleBackFromPlay}
         onExported={handleExported}
         capsuleMeta={playCapsuleMeta}
+        hoverCards={hoverCards}
       />
     );
   }

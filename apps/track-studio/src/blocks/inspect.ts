@@ -93,3 +93,56 @@ export function inspectRoute(input: {
 export function inspectStop(stop: EditableStop): InspectCard {
   return isVirtualStop(stop) ? inspectVirtual(stop) : inspectPlace(stop);
 }
+
+/**
+ * 演示画布用的一份"id → 卡片"表（阶段 22 重构版 5.0 §5）。
+ *
+ * 为什么在 App 侧一次建好：画布每帧只做几何命中，不该在 pointermove 里去
+ * 查草稿、算距离、拼文案。文案仍然全部来自 `inspect.ts`，与积木列表逐字一致。
+ *
+ * key 的三种形态：
+ * - 照片 id（`p1`）
+ * - 虚拟点合成 id（`virtual:s1`）
+ * - 路段 id（`route:p1->p2`，两端都是**轨迹点 id**）
+ */
+export function buildHoverCards(
+  photos: readonly {
+    id: string;
+    placeName?: string;
+    lat: number | null;
+    lng: number | null;
+    transportToNext?: string;
+  }[],
+  distance: (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => number,
+  stopOf: (id: string) => EditableStop | null,
+): Map<string, InspectCard> {
+  const cards = new Map<string, InspectCard>();
+  photos.forEach((photo, index) => {
+    const stop = stopOf(photo.id);
+    if (stop) cards.set(photo.id, inspectStop(stop));
+    else {
+      const detail = formatCoord(photo.lat ?? undefined, photo.lng ?? undefined);
+      cards.set(photo.id, {
+        title: photo.placeName ?? '地点',
+        detail,
+        ariaLabel: `${photo.placeName ?? '地点'}，${detail}`,
+      });
+    }
+
+    const next = photos[index + 1];
+    if (!next) return;
+    const a = photo.lat !== null && photo.lng !== null ? { lat: photo.lat, lng: photo.lng } : null;
+    const b = next.lat !== null && next.lng !== null ? { lat: next.lat, lng: next.lng } : null;
+    const meters = a && b ? distance(a, b) : Number.NaN;
+    cards.set(
+      `route:${photo.id}->${next.id}`,
+      inspectRoute({
+        mode: (photo.transportToNext as never) ?? 'drive',
+        fromName: photo.placeName ?? '?',
+        toName: next.placeName ?? '?',
+        distanceM: meters,
+      }),
+    );
+  });
+  return cards;
+}

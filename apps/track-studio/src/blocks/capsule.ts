@@ -448,3 +448,72 @@ export function gradientCapsuleImage(gradient: string): CanvasImageSource | null
   ctx.fillRect(0, 0, 64, 64);
   return canvas;
 }
+
+/** 命中结果：与 §5 约定一致。 */
+export interface SceneHit {
+  kind: 'place' | 'virtual' | 'route';
+  id: string;
+}
+
+/** 点到线段距离（px）。 */
+function distanceToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = dx * dx + dy * dy;
+  if (len === 0) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/**
+ * 演示画布的命中测试（阶段 22 重构版 5.0 §5）。
+ *
+ * 顺序：**先胶囊、后轨迹**。胶囊是用户最可能想点开的东西，
+ * 轨迹的命中区（14px）比胶囊窄，先判胶囊可以避免"点照片却弹了路段"。
+ *
+ * 轨迹用相邻两点的**直线**近似：画面上是样条，但命中只是"我指的是哪一段"，
+ * 差半个像素不影响信息卡说的是哪条路。
+ */
+export function hitTestScene(
+  point: { x: number; y: number },
+  scene: { photoMX: Float32Array; photoMY: Float32Array; photoCount: number },
+  proj: { ox: number; oy: number; cx: number; cy: number; scaleX: number; scaleY: number },
+  input: { ids: readonly string[]; meta?: ReadonlyMap<string, SceneCapsuleMeta> },
+  scale = 1,
+): SceneHit | null {
+  const screen: Array<{ x: number; y: number; id: string }> = [];
+  for (let index = 0; index < scene.photoCount; index += 1) {
+    const id = input.ids[index];
+    if (!id) continue;
+    const x = proj.ox + (scene.photoMX[index] - proj.cx) * proj.scaleX;
+    const y = proj.oy + (scene.photoMY[index] - proj.cy) * proj.scaleY;
+    screen.push({ x, y, id });
+  }
+
+  // 倒序：后画的盖在上面，命中也要"上层的先赢"
+  for (let index = screen.length - 1; index >= 0; index -= 1) {
+    const item = screen[index];
+    const kind = input.meta?.get(item.id)?.kind ?? 'photo';
+    if (hitCapsule(point, { x: item.x, y: item.y }, kind, scale)) {
+      return { kind: kind === 'virtual' ? 'virtual' : 'place', id: item.id };
+    }
+  }
+
+  // 轨迹：14px 命中带（与 §8 的"透明 14px 描边"同一口径）
+  for (let index = 0; index < screen.length - 1; index += 1) {
+    const from = screen[index];
+    const to = screen[index + 1];
+    if (distanceToSegment(point.x, point.y, from.x, from.y, to.x, to.y) <= 7) {
+      return { kind: 'route', id: `route:${from.id}->${to.id}` };
+    }
+  }
+
+  return null;
+}

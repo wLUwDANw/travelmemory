@@ -91,6 +91,8 @@ export interface BlockEditorProps {
 
   onPreviewImage: () => void;
   onGenerateImage: () => void;
+  /** 生成单文件演示网页（离线 HTML）。 */
+  onGenerateHtml: () => void;
   onPreviewPlay: () => void;
   onGeneratePlay: () => void;
 
@@ -133,6 +135,7 @@ export function BlockEditor({
   mapFactory,
   onPreviewImage,
   onGenerateImage,
+  onGenerateHtml,
   onPreviewPlay,
   onGeneratePlay,
   topSlot,
@@ -199,7 +202,9 @@ export function BlockEditor({
 
   /* ── 出口校验：不通过就不放行 ─────────────────────────────── */
 
-  const guard = (action: 'preview-image' | 'generate-image' | 'preview-play' | 'generate-play'): void => {
+  const guard = (
+    action: 'preview-image' | 'generate-image' | 'generate-html' | 'preview-play' | 'generate-play',
+  ): void => {
     const found = validateDraft(draft);
     // 没问题就**不要**弹一张"没有发现问题"的面板：那是噪声，还会挡住底栏
     setIssues(found.length > 0 ? found : null);
@@ -210,6 +215,7 @@ export function BlockEditor({
     setErrorText(null);
     if (action === 'preview-image') onPreviewImage();
     else if (action === 'generate-image') onGenerateImage();
+    else if (action === 'generate-html') onGenerateHtml();
     else if (action === 'preview-play') onPreviewPlay();
     else onGeneratePlay();
   };
@@ -820,6 +826,9 @@ export function BlockEditor({
           </button>
           <button type="button" className="btn btn-ghost" data-action="generate-image" onClick={() => guard('generate-image')}>
             生成效果图
+          </button>
+          <button type="button" className="btn btn-ghost" data-action="generate-html" onClick={() => guard('generate-html')}>
+            生成演示网页
           </button>
           <button type="button" className="btn btn-ghost" data-action="preview-play" onClick={() => guard('preview-play')}>
             预览演示

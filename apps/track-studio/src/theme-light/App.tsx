@@ -72,10 +72,14 @@ import {
 } from '../core/editorHistory';
 import { BlockEditor } from '../blocks/BlockEditor';
 import { StillPreview } from '../blocks/StillPreview';
-import { addPhotosToBlock, appendPhotoBlocks } from '../blocks/model';
+import { applyPhotoImport } from '../blocks/model';
 import { ConfirmDialog } from '../blocks/ConfirmDialog';
+import { buildHtmlShare, safeFileName } from '../blocks/htmlShare';
+import { htmlShareInputFromDraft } from '../blocks/htmlShareInput';
 import { isDraftDirty, serializeDraft } from '../blocks/dirtyGuard';
 import type { SceneCapsuleMeta } from '../blocks/capsule';
+import { buildHoverCards } from '../blocks/inspect';
+import { haversine } from '@travelmemory/geo';
 import { exportJourneyPng, type RenderHooks } from '../core/imageExport';
 import {
   loadProvinces,
@@ -363,13 +367,10 @@ function ThemeLightApp(): JSX.Element {
 
   const addPhotos = useCallback((picked: readonly SystemPhoto[], targetStopId?: string | null) => {
     if (picked.length === 0) return;
-    if (targetStopId) {
-      setHistory((state) => commit(state, addPhotosToBlock(state.present, targetStopId, picked)));
-    } else {
-      // 新块没坐标时自动开一次补坐标小窗（编辑器负责判断有没有 EXIF）
-      setAutoLocateStopId(appendPhotoBlocks(history.present, picked).stopIds[0] ?? null);
-      setHistory((state) => commit(state, appendPhotoBlocks(state.present, picked).draft));
-    }
+    // 只调一次模型：commit 与 autoLocate 用同一个 result（5.0 修的第二个根因）
+    const result = applyPhotoImport(history.present, picked, targetStopId);
+    setHistory((state) => commit(state, result.draft));
+    setAutoLocateStopId(result.autoLocateStopId);
     setInitReceived(true);
         setToastText(`已把 ${picked.length} 张照片加到积木里`);
     // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
@@ -463,6 +464,24 @@ function ThemeLightApp(): JSX.Element {
     };
   }, []);
 
+
+  const markSaved = useCallback((): void => {
+    setSavedSnapshot(serializeDraft(history.present));
+  }, [history.present]);
+
+  /** 生成单文件演示网页（离线）：成功后直接下载并标记已保存。 */
+  const handleGenerateHtml = useCallback((): void => {
+    try {
+      const { html, warnings } = buildHtmlShare(htmlShareInputFromDraft(draft));
+      downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), safeFileName(draft.title));
+      if (warnings.length > 0) setToastText(warnings[0]);
+      else setToastText('已生成演示网页，双击即可离线查看');
+      markSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '生成演示网页失败。');
+    }
+  }, [draft, markSaved]);
+
   const handleExportStill = useCallback(async (): Promise<void> => {
     const result = await exportJourneyPng(draft, { drawOutline: outlineHook });
     if (!result) {
@@ -491,6 +510,27 @@ function ThemeLightApp(): JSX.Element {
       }
     }
     return meta;
+  }, [draft]);
+
+  /** 演示 hover 的卡片表：照片 / 虚拟点 / 路段，文案与积木列表逐字一致。 */
+  const hoverCards = useMemo(() => {
+    const photos = draftToTrailPhotosInOrder(draft);
+    return buildHoverCards(
+      photos.map((item) => ({
+        id: item.id,
+        placeName: item.placeName,
+        lat: item.lat,
+        lng: item.lng,
+        transportToNext: item.transportToNext,
+      })),
+      (a, b) => haversine(a.lat, a.lng, b.lat, b.lng),
+      (id) => {
+        const stopId = id.startsWith('virtual:') ? id.slice('virtual:'.length) : null;
+        return draft.stops.find((stop) =>
+          stopId ? stop.id === stopId : stop.photos.some((photo) => photo.id === id),
+        ) ?? null;
+      },
+    );
   }, [draft]);
 
   const handleGenerate = useCallback(() => setMode('play'), []);
@@ -554,6 +594,7 @@ function ThemeLightApp(): JSX.Element {
         onBack={handleBackToEdit}
         onExported={handleExported}
         capsuleMeta={playCapsuleMeta}
+        hoverCards={hoverCards}
       />
     );
   }
@@ -704,6 +745,7 @@ function ThemeLightApp(): JSX.Element {
       tone="light"
       onPreviewImage={() => setStillOpen(true)}
       onGenerateImage={() => void handleExportStill()}
+      onGenerateHtml={handleGenerateHtml}
       onPreviewPlay={handleGenerate}
       onGeneratePlay={handleGenerate}
       onAddPhotos={(stopId) => void handleAddPhotos(stopId)}

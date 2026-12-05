@@ -445,6 +445,38 @@ export function appendPhotoBlocks(
   return { draft: normalizeInPlaceOrder({ ...draft, stops: [...draft.stops, created] }), stopIds: [id] };
 }
 
+/**
+ * 导入照片的**唯一入口**（阶段 22 重构版 5.0 §3.2）。
+ *
+ * 上一版的 bug：App 先调一次 `appendPhotoBlocks` 取 `stopIds[0]`，
+ * 又在 `setState` 的函数里**再调一次**生成最终草稿。两次的新块 id 由
+ * `Date.now()` 拼出来，可能不同 —— `autoLocateStopId` 指向第一次的块，
+ * 最终草稿里却是第二次的块，于是"找不到目标 / 判断已有坐标"全都错，
+ * 用户看到的就是"后续照片不再自动弹小窗"。
+ *
+ * 现在只调一次模型函数：`draft` 就是最终要 commit 的对象，
+ * `autoLocateStopId` 从这个 draft 里挑（确实存在且没有坐标）。
+ */
+export function applyPhotoImport(
+  draft: EditableJourney,
+  photos: readonly SystemPhoto[],
+  targetStopId?: string | null,
+): { draft: EditableJourney; stopIds: string[]; autoLocateStopId: string | null } {
+  if (photos.length === 0) return { draft, stopIds: [], autoLocateStopId: null };
+
+  const result = targetStopId
+    ? { draft: addPhotosToBlock(draft, targetStopId, photos), stopIds: [targetStopId] }
+    : appendPhotoBlocks(draft, photos);
+
+  const autoLocateStopId =
+    result.stopIds.find((id) => {
+      const stop = result.draft.stops.find((item) => item.id === id);
+      return Boolean(stop) && blockCoordinate(stop as EditableStop) === null;
+    }) ?? null;
+
+  return { ...result, autoLocateStopId };
+}
+
 /** 给某一块设封面（组里显示哪张）。 */
 export function setBlockCover(
   draft: EditableJourney,
