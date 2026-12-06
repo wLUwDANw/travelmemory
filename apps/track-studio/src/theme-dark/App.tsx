@@ -746,6 +746,16 @@ function DarkApp(): JSX.Element {
     // 阶段 22.1：**进来是空白地图**，不预置演示数据（用户明确要求）
     createHistory(createEmptyDraft()),
   );
+  /**
+   * 最新草稿的引用（阶段 22 重构版 5.1 修的真 bug）。
+   *
+   * `importFiles` 的依赖数组是 `[]`（它要能被拖拽/文件选择器长期持有），
+   * 但里面**必须**读当前草稿。直接读 `draftHistory.present` 拿到的是首次渲染的
+   * 空草稿 —— 每次加照片都变成"空草稿 + 新照片"，前面的积木全被冲掉。
+   * 用 ref 镜像最新值，回调再老也能拿到当前草稿。
+   */
+  const draftRef = useRef(draftHistory.present);
+  draftRef.current = draftHistory.present;
   /** 是否已经进入过编辑：决定播放时用草稿还是老的 photos 路径。 */
   const [draftActive, setDraftActive] = useState(true);
   /**
@@ -885,7 +895,7 @@ function DarkApp(): JSX.Element {
       photoTargetRef.current = null;
       // **只调一次模型**：commit 的就是这里算出来的 draft，autoLocate 也从它里面挑。
       // 上一版调了两次 appendPhotoBlocks，两次的 id 不同 → 自动补坐标指向不存在的块。
-      const result = applyPhotoImport(draftHistory.present, picked, target);
+      const result = applyPhotoImport(draftRef.current, picked, target);
       setDraftHistory((state) => commit(state, result.draft));
       setAutoLocateStopId(result.autoLocateStopId);
       setDraftActive(true);

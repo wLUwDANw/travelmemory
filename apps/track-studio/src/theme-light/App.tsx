@@ -163,6 +163,12 @@ function ThemeLightApp(): JSX.Element {
   /** 效果图预览（阶段 22 重构版）。 */
   const [stillOpen, setStillOpen] = useState(false);
   const [autoLocateStopId, setAutoLocateStopId] = useState<string | null>(null);
+  /**
+   * 最新草稿的引用（同深色版：`addPhotos` 依赖数组是 `[]`，
+   * 直接读 `history.present` 会拿到首次渲染的空草稿，导致每次加照片冲掉前面的积木）。
+   */
+  const draftRef = useRef(history.present);
+  draftRef.current = history.present;
   /** 上次保存/生成时的快照：判断"会不会丢东西"（§7）。 */
   const [savedSnapshot, setSavedSnapshot] = useState(() => serializeDraft(createEmptyDraft(JOURNEY_TITLE)));
   const [pendingDestructive, setPendingDestructive] = useState<{ run: () => void } | null>(null);
@@ -368,12 +374,11 @@ function ThemeLightApp(): JSX.Element {
   const addPhotos = useCallback((picked: readonly SystemPhoto[], targetStopId?: string | null) => {
     if (picked.length === 0) return;
     // 只调一次模型：commit 与 autoLocate 用同一个 result（5.0 修的第二个根因）
-    const result = applyPhotoImport(history.present, picked, targetStopId);
+    const result = applyPhotoImport(draftRef.current, picked, targetStopId);
     setHistory((state) => commit(state, result.draft));
     setAutoLocateStopId(result.autoLocateStopId);
     setInitReceived(true);
-        setToastText(`已把 ${picked.length} 张照片加到积木里`);
-    // 导入完成后把托盘拉出来：照片就在这儿，不用去别处找
+    setToastText(`已把 ${picked.length} 张照片加到积木里`);
   }, []);
 
   const handlePickFiles = useCallback(async (targetStopId?: string | null): Promise<void> => {
