@@ -1,0 +1,22 @@
+{
+  "still": {
+    "m": 0,
+    "mode": "panorama",
+    "pts": 4
+  },
+  "playing": {
+    "m": 2277.0038866493396,
+    "progress": 0.070825
+  },
+  "seek50": {
+    "m": 16074.85977161553,
+    "total": 32149.71954323106
+  },
+  "follow": {
+    "mode": "follow",
+    "m": 16074.85977161553
+  },
+  "cardPhoto": "赛里木湖",
+  "cardVirtual": "家",
+  "cardRoute": "大巴"
+}

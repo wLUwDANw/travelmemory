@@ -475,17 +475,28 @@ function ThemeLightApp(): JSX.Element {
   }, [history.present]);
 
   /** 生成单文件演示网页（离线）：成功后直接下载并标记已保存。 */
-  const handleGenerateHtml = useCallback((): void => {
+  const handleGenerateHtml = useCallback(async (): Promise<void> => {
     try {
-      const { html, warnings } = buildHtmlShare(htmlShareInputFromDraft(draft));
-      downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), safeFileName(draft.title));
+      const source = draftRef.current;
+      // 分享页要的是真实轨迹：与播放同一套 buildJourney
+      const shareJourney = buildJourney({
+        id: 'share',
+        title: source.title,
+        subtitle: '',
+        photos: draftToTrailPhotosInOrder(source),
+      });
+      const collection = await ensureOutline();
+      const { html, warnings } = buildHtmlShare(
+        htmlShareInputFromDraft(source, shareJourney, collection),
+      );
+      downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), safeFileName(source.title));
       if (warnings.length > 0) setToastText(warnings[0]);
       else setToastText('已生成演示网页，双击即可离线查看');
       markSaved();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : '生成演示网页失败。');
     }
-  }, [draft, markSaved]);
+  }, [markSaved]);
 
   const handleExportStill = useCallback(async (): Promise<void> => {
     const result = await exportJourneyPng(draft, { drawOutline: outlineHook });

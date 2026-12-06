@@ -1085,10 +1085,20 @@ function DarkApp(): JSX.Element {
 
 
   /** 生成单文件演示网页（离线）：成功后直接下载并标记已保存。 */
-  const handleGenerateHtml = useCallback((): void => {
+  const handleGenerateHtml = useCallback(async (): Promise<void> => {
     try {
-      const source = draftHistory.present;
-      const { html, warnings } = buildHtmlShare(htmlShareInputFromDraft(source));
+      const source = draftRef.current;
+      // 分享页要的是**真实轨迹**（不是点位直连）：用与播放同一套 buildJourney
+      const journey = buildJourney({
+        id: 'share',
+        title: source.title,
+        subtitle: '',
+        photos: draftToTrailPhotosInOrder(source),
+      });
+      const collection = await loadProvinces();
+      const { html, warnings } = buildHtmlShare(
+        htmlShareInputFromDraft(source, journey, collection),
+      );
       downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), safeFileName(source.title));
       if (warnings.length > 0) setToastText(warnings[0]);
       else setToastText('已生成演示网页，双击即可离线查看');
@@ -1162,6 +1172,24 @@ function DarkApp(): JSX.Element {
       },
     );
   }, [draftHistory.present]);
+
+  /* 开发期只读钩子：把分享页 HTML 交给自动化验证（不下载、不改状态）。 */
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    (window as { __tmShare?: unknown }).__tmShare = {
+      build: async (): Promise<string> => {
+        const source = draftRef.current;
+        const journey = buildJourney({
+          id: 'share',
+          title: source.title,
+          subtitle: '',
+          photos: draftToTrailPhotosInOrder(source),
+        });
+        const collection = await loadProvinces();
+        return buildHtmlShare(htmlShareInputFromDraft(source, journey, collection)).html;
+      },
+    };
+  }, []);
 
   const handleExported = useCallback((blob: Blob) => {
     setVideoBlob(blob);
